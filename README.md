@@ -96,25 +96,6 @@ using `npm install` and `uv sync` so the missing locks do not block bootstrap.
 CI runs the checks on pushes and pull requests. Database migrations still
 require validation against a running local Supabase instance.
 
-## Share with your team
-
-There is no remote configured yet. Create an empty **private** GitHub repository,
-then run these from this folder, replacing the example URL:
-
-```powershell
-git branch -M main
-git add .
-git diff --cached --stat
-git commit -m "Set up Floral Agent team starter"
-git remote add origin https://github.com/YOUR-TEAM/FloralAgent.git
-git push -u origin main
-```
-
-Review staged files before committing. Invite collaborators through GitHub settings;
-require pull requests and the `checks` CI job on `main`. Each teammate clones the
-repo and follows Start here. Work in branches such as `feat/portfolio-ingestion`
-and `feat/agent-tools`. See [contribution notes](CONTRIBUTING.md).
-
 ## Before live client use
 
 This is a loopback-only starter, not a deployment. Add authenticated ownership of
