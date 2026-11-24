@@ -1,0 +1,24 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      # Switch to npm ci after the first successful install refreshes the workspace lock.
+      - run: npm install
+      - run: npm run build
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.9.24'
+      - run: uv python install 3.12
+      # Add --locked once backend/uv.lock is generated and committed.
+      - run: uv sync --project backend --python 3.12
+      - run: npm run lint
+      - run: npm test

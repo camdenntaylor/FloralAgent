@@ -1,0 +1,26 @@
+{
+  "name": "floralagent",
+  "version": "1.0.0",
+  "description": "Florist portfolio discovery and wedding vision builder",
+  "private": true,
+  "workspaces": ["frontend"],
+  "engines": { "node": ">=22.12.0" },
+  "scripts": {
+    "dev": "npm run dev --workspace frontend",
+    "dev:api": "uv run --project backend uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000",
+    "build": "npm run build --workspace frontend",
+    "test": "uv run --project backend pytest backend/tests",
+    "lint": "uv run --project backend ruff check backend",
+    "db:start": "supabase start",
+    "db:stop": "supabase stop",
+    "db:status": "supabase status",
+    "db:reset": "supabase db reset --local"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "supabase": "3.4.0"
+  }
+}
