@@ -11,6 +11,9 @@ PDF, email, or production authentication is connected.
 
 ## Start here
 
+To understand the remaining implementation and split it across the team, open
+[the build checklist](docs/BUILD_CHECKLIST.md). The checklist assigns portfolio indexing, grounded chat, reference-guided generation and website integration.
+
 Install Node.js 24 LTS, Python 3.12 or newer (below 3.15), and
 [uv](https://docs.astral.sh/uv/getting-started/installation/). Docker Desktop is
 needed only for local Supabase, not for the app demo.
@@ -74,7 +77,7 @@ The existing CLI 3.4.0 and `config.jsonc` are preserved and pinned.
 | `backend/tests/` | API lifecycle and input validation checks |
 | `supabase/` | Local configuration, ordered migrations, fictional seed |
 | `scripts/` | Portfolio ingestion integration instructions |
-| `docs/TEAM.md` | Sprint tracks, integration decisions, acceptance criteria |
+| `docs/BUILD_CHECKLIST.md` | Sprint tracks, integration decisions, acceptance criteria |
 | `docs/API.md` | Implemented endpoints and proposed API contracts |
 | `process_flow_diagram.png` | Original project process diagram |
 | `.github/` | Build/test workflow and PR template |
@@ -87,14 +90,7 @@ npm run lint
 npm test
 ```
 
-The scaffold's dependency install could not finish in the setup environment
-because package registries were unreachable. Run the install commands above to
-refresh `package-lock.json` and generate `backend/uv.lock`, then commit both.
-After that, use `npm ci` and `uv sync --project backend --locked` for repeatable
-installs and change CI to those commands too. CI initially resolves dependencies
-using `npm install` and `uv sync` so the missing locks do not block bootstrap.
-CI runs the checks on pushes and pull requests. Database migrations still
-require validation against a running local Supabase instance.
+Both dependency lockfiles are tracked. Validate database migrations against a running local Supabase instance.
 
 ## Before live client use
 

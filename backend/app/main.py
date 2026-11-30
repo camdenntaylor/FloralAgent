@@ -1,4 +1,7 @@
-"""Local-only development API. State is intentionally in memory, lost on reload."""
+"""Local-only development API. State is intentionally in memory, lost on reload.
+
+Live integration belongs in these existing handlers. See docs/BUILD_CHECKLIST.md.
+"""
 
 from uuid import UUID, uuid4
 

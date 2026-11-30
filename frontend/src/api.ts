@@ -1,3 +1,4 @@
+// Live integration: extend session responses and add the concept request in docs/API.md.
 export interface Intake {
   venue_type: string;
   wedding_date: string | null;

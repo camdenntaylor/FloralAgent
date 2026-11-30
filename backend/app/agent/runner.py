@@ -1,4 +1,4 @@
-"""Deterministic demo adapter. Replace with the bounded tool loop in docs/TEAM.md."""
+"""Deterministic demo adapter. See docs/BUILD_CHECKLIST.md for live mode."""
 
 from app.models import Session
 

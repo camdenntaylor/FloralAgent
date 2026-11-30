@@ -1,13 +1,10 @@
-# Portfolio ingestion handoff
+# Portfolio inputs
 
-Add `ingest.py` here as the data track's first feature. Keep original photos under
-ignored `data/` and use only photos the florist has permission to use.
+Keep reviewed photos and a CSV together under the ignored data/portfolio/ directory. The florist supplies the captions and confirms which photos can be shown as past work. A caption like “Loose asymmetric centerpiece with open spacing, peach roses and trailing greenery” gives the search model visual style details.
 
-Required pipeline: validate file type/size → upload to private Supabase Storage →
-caption and tag → florist review → embed → upsert portfolio item. Use a content
-hash for idempotency, bounded concurrency, retries, and a dry-run option.
+```csv
+filename,caption,arrangement_type,colors,flowers
+example.jpg,"Loose asymmetric centerpiece with open spacing",centerpiece,peach|green,rose|eucalyptus
+```
 
-Agree on the embedding provider **before** ingesting. The current schema is
-`vector(1536)`; use the same model and dimension for image records and text queries.
-If the model differs, add a migration and re-embed all records; do not mix models.
-No ingestion or paid AI calls are implemented by this starter.
+This is an illustrative row. The [CLI stub](ingest.py) specifies the import arguments. Ticket A covers implementation and validation in the [build checklist](../docs/BUILD_CHECKLIST.md).
