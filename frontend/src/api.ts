@@ -1,26 +1,103 @@
-// Live integration: extend session responses and add the concept request in docs/API.md.
 export interface Intake {
   venue_type: string;
   wedding_date: string | null;
   budget_range: string;
   needed_items: Record<string, number>;
+  client_name?: string;
+  client_email?: string;
 }
+
+export interface Vision {
+  venue: string;
+  palette: string[];
+  flowers: string[];
+  arrangement: string;
+  mood: string;
+}
+
+export interface PortfolioMatch {
+  item_id: string;
+  caption: string;
+  display_url: string;
+}
+
+export interface Concept {
+  concept_id: string;
+  display_url: string;
+  vision: Vision;
+  reference_ids: string[];
+  label?: string;
+}
+
 export interface Session {
   id: string;
   intake: Intake;
-  mode: 'demo';
-  messages: { role: 'user' | 'assistant'; content: string }[];
+  mode: 'demo' | 'live';
+  messages: { role: 'user' | 'assistant'; content: string; sources?: PortfolioMatch[] }[];
+  vision: Vision;
+  concepts: Concept[];
+  pinned_item_ids: string[];
+  brief_share_token?: string | null;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+export interface VisionBrief {
+  share_token: string;
+  summary_markdown: string;
+  share_path: string;
+  share_url: string;
+  pdf_path: string;
+  emailed_to: string | null;
+}
+
+export interface BriefDisplay {
+  share_token: string;
+  client_name: string;
+  wedding_date: string | null;
+  budget_range: string;
+  vision: Vision;
+  summary_markdown: string;
+  references: PortfolioMatch[];
+  concepts: Concept[];
+  pdf_path: string;
+  share_url: string;
+  disclaimer: string;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
   });
   if (!response.ok) {
+    let detail = `Request failed (${response.status}).`;
+    try {
+      const body = await response.json();
+      if (typeof body?.detail === 'string') detail = body.detail;
+    } catch {
+      /* ignore */
+    }
     if (response.status === 404) throw new Error('Session expired. Reload to start a new vision.');
-    throw new Error(`Request failed (${response.status}). Check your inputs and API server.`);
+    throw new Error(detail);
   }
   return response.json() as Promise<T>;
 }
-export const createSession = (intake: Intake) => post<Session>('/sessions', intake);
-export const sendMessage = (id: string, message: string) => post<Session>(`/sessions/${id}/chat`, { message });
+
+export const createSession = (intake: Intake) =>
+  request<Session>('/sessions', { method: 'POST', body: JSON.stringify(intake) });
+
+export const getSession = (id: string) => request<Session>(`/sessions/${id}`);
+
+export const sendMessage = (id: string, message: string) =>
+  request<Session>(`/sessions/${id}/chat`, { method: 'POST', body: JSON.stringify({ message }) });
+
+export const createMockup = (
+  id: string,
+  body: { vision: Vision; reference_ids: string[]; request_id: string },
+) => request<Concept>(`/sessions/${id}/mockups`, { method: 'POST', body: JSON.stringify(body) });
+
+export const createBrief = (
+  id: string,
+  body: { client_name?: string; client_email?: string; approved?: boolean },
+) => request<VisionBrief>(`/sessions/${id}/brief`, { method: 'POST', body: JSON.stringify(body) });
+
+export const fetchBrief = (token: string) => request<BriefDisplay>(`/briefs/${token}`);

@@ -1,25 +1,139 @@
 """A. Import a reviewed CSV plus photos from data/portfolio (ignored by Git)."""
+from __future__ import annotations
+
 import argparse
+import csv
+import hashlib
+import json
+import mimetypes
+import sys
 from pathlib import Path
 from uuid import UUID
 
+ROOT = Path(__file__).resolve().parents[1]
+BACKEND = ROOT / "backend"
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.config import settings  # noqa: E402
+from app.db import PORTFOLIO_BUCKET, get_client, upload_bytes  # noqa: E402
+from app.services.portfolio import embed_text, embedding_model_id  # noqa: E402
+
+REQUIRED_COLUMNS = ("filename", "caption", "arrangement_type", "colors", "flowers")
+
+
+def _split_tags(raw: str) -> list[str]:
+    return [part.strip() for part in (raw or "").split("|") if part.strip()]
+
+
+def _file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_rows(manifest: Path) -> list[dict]:
+    with manifest.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or any(col not in reader.fieldnames for col in REQUIRED_COLUMNS):
+            raise SystemExit(f"Manifest must include columns: {', '.join(REQUIRED_COLUMNS)}")
+        return [dict(row) for row in reader]
+
 
 def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
-    """CSV columns: filename,caption,arrangement_type,colors,flowers (tags use |).
-    Paths are relative to the manifest. Validate all rows/files before writes.
-    Without --apply, report rows, missing photos and duplicates locally.
-    For each approved row, hash the bytes, upload to a private florist-scoped path,
-    embed the caption plus tags with app.services.portfolio.embed_text, then upsert
-    by florist_id and hash. Store the model ID so a model change triggers reindexing.
-    Add backend/ to the CLI import path when wiring the app import.
-    """
-    raise NotImplementedError("Implement reviewed portfolio import")
+    """CSV columns: filename,caption,arrangement_type,colors,flowers (tags use |)."""
+    rows = _read_rows(manifest)
+    base = manifest.parent
+    prepared: list[dict] = []
+    missing: list[str] = []
+    seen_hashes: set[str] = set()
+    duplicates: list[str] = []
+
+    for row in rows:
+        filename = (row.get("filename") or "").strip()
+        path = (base / filename).resolve()
+        if not path.is_file():
+            missing.append(filename)
+            continue
+        file_hash = _file_hash(path)
+        if file_hash in seen_hashes:
+            duplicates.append(filename)
+            continue
+        seen_hashes.add(file_hash)
+        prepared.append(
+            {
+                "filename": filename,
+                "path": path,
+                "file_hash": file_hash,
+                "caption": (row.get("caption") or "").strip(),
+                "arrangement_type": (row.get("arrangement_type") or "arrangement").strip(),
+                "colors": _split_tags(row.get("colors") or ""),
+                "flowers": _split_tags(row.get("flowers") or ""),
+            }
+        )
+
+    print(json.dumps({
+        "rows": len(rows),
+        "valid": len(prepared),
+        "missing": missing,
+        "duplicates": duplicates,
+        "apply": apply,
+    }, indent=2))
+    if missing:
+        raise SystemExit("Missing photos; aborting.")
+    if not apply:
+        print("Dry run only. Re-run with --apply to upload and upsert.")
+        return
+
+    client = get_client()
+    model_id = embedding_model_id()
+    for item in prepared:
+        caption = item["caption"]
+        tag_text = (
+            f"{caption}. Arrangement: {item['arrangement_type']}. "
+            f"Colors: {', '.join(item['colors'])}. Flowers: {', '.join(item['flowers'])}."
+        )
+        embedding = embed_text(tag_text)
+        object_path = f"{florist_id}/{item['file_hash']}{item['path'].suffix.lower()}"
+        content_type = mimetypes.guess_type(item["path"].name)[0] or "image/jpeg"
+        upload_bytes(PORTFOLIO_BUCKET, object_path, item["path"].read_bytes(), content_type)
+
+        payload = {
+            "florist_id": str(florist_id),
+            "image_url": object_path,
+            "object_path": object_path,
+            "arrangement_type": item["arrangement_type"],
+            "color_tags": item["colors"],
+            "flower_tags": item["flowers"],
+            "ai_description": caption,
+            "embedding": embedding,
+            "file_hash": item["file_hash"],
+            "embedding_model": model_id,
+        }
+        existing = (
+            client.table("portfolio_items")
+            .select("id")
+            .eq("florist_id", str(florist_id))
+            .eq("file_hash", item["file_hash"])
+            .limit(1)
+            .execute()
+        )
+        if existing.data:
+            client.table("portfolio_items").update(payload).eq(
+                "id", existing.data[0]["id"]
+            ).execute()
+            print(f"updated {item['filename']}")
+        else:
+            client.table("portfolio_items").insert(payload).execute()
+            print(f"inserted {item['filename']}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path)
-    parser.add_argument("--florist-id", type=UUID, required=True)
+    parser.add_argument("--florist-id", type=UUID, default=settings.florist_id)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     ingest(args.manifest, args.florist_id, args.apply)

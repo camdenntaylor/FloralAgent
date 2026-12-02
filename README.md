@@ -1,108 +1,92 @@
 # Floral Agent
 
-A wedding floral vision builder for a florist's website. Help prospective clients
-explore the florist's actual portfolio, describe their venue, colors, flowers and
-style, then request a conceptual mockup and prepare a florist-reviewed vision brief.
+A wedding floral vision builder for a florist's website. Prospective clients explore
+the florist's portfolio, describe venue/colors/flowers/style, request a conceptual
+mockup, and prepare a florist-reviewed vision brief.
 
-**Current state:** runnable local development foundation. Intake and chat work with
-scripted responses and in-memory sessions. Supabase migrations are provided but the
-API does not yet use the database. No live LLM, portfolio search, image generation,
-PDF, email, or production authentication is connected.
+**Current state:** local Tier 1 + Tier 2 demo. With `APP_MODE=live`, the API uses
+Supabase (sessions, portfolio RAG, concepts, briefs) and Gemini (chat, embeddings,
+image concepts with placeholder fallback when image quota is exhausted). Demo mode
+keeps scripted in-memory responses.
 
 ## Start here
 
-To understand the remaining implementation and split it across the team, open
-[the build checklist](docs/BUILD_CHECKLIST.md). The checklist assigns portfolio indexing, grounded chat, reference-guided generation and website integration.
-
-Install Node.js 24 LTS, Python 3.12 or newer (below 3.15), and
-[uv](https://docs.astral.sh/uv/getting-started/installation/). Docker Desktop is
-needed only for local Supabase, not for the app demo.
+Install Node.js 24 LTS, Python 3.12–3.14, [uv](https://docs.astral.sh/uv/), and Docker Desktop
+(for local Supabase).
 
 From the repository root:
 
-```powershell
+```bash
 npm install
 uv sync --project backend
-Copy-Item .env.example .env
+cp .env.example .env
 ```
 
-On macOS/Linux use `cp .env.example .env`. Keep `APP_MODE=demo`; no keys are needed.
-The backend resolves the root `.env` from its own location, not the current folder.
+For live mode set in `.env`:
 
-Run in two terminals, both from the repo root:
+```env
+APP_MODE=live
+SUPABASE_SERVICE_ROLE_KEY=<from npm run db:status>
+GEMINI_API_KEY=<your key>
+CHAT_MODEL=gemini-3.5-flash
+EMBEDDING_MODEL=gemini-embedding-2
+IMAGE_MODEL=gemini-2.5-flash-image
+```
 
-```powershell
+Start local Supabase, then bootstrap portfolio data once:
+
+```bash
+npm run db:start
+# optional after schema changes:
+npm run db:reset
+uv run --project backend python scripts/bootstrap_portfolio.py
+uv run --project backend python scripts/ingest.py data/portfolio/manifest.csv --apply
+```
+
+Run API and UI from the repo root:
+
+```bash
 npm run dev:api
-```
-
-```powershell
 npm run dev
 ```
 
 Open [the app](http://127.0.0.1:5173) and [API docs](http://127.0.0.1:8000/docs).
-Vite forwards `/api` to the backend, so the browser needs no keys or CORS changes.
-API health: [health endpoint](http://127.0.0.1:8000/api/health).
-Sessions reset whenever the API restarts. Use one local API worker.
+Vite proxies `/api` to the backend. After “Send vision brief,” open the share page at
+`/brief/{token}` and download the PDF from that page.
 
-## Local database (data/backend track)
+## Local database
 
-Start Docker Desktop, then from the repo root:
-
-```powershell
+```bash
 npm run db:start
 npm run db:status
+npm run db:reset   # disposable local data only
+npm run db:stop
 ```
 
-The CLI applies migrations and the fictional seed on first startup. Visit
-[Supabase Studio](http://127.0.0.1:54323). Put local service-role credentials from
-`db:status` into root `.env` only when implementing the database adapter.
-Do not post status output or keys in commits, issues, screenshots, or team chat.
-
-After adding a migration, apply all migrations to a **disposable local database**:
-
-```powershell
-npm run db:reset
-```
-
-**Reset erases the local database and reloads seed data.** Never use a reset for
-shared or hosted data. Stop the stack with `npm run db:stop`.
-The existing CLI 3.4.0 and `config.jsonc` are preserved and pinned.
+Studio: [http://127.0.0.1:54323](http://127.0.0.1:54323)
 
 ## Repository map
 
 | Path | Purpose |
 | --- | --- |
-| `frontend/` | React, TypeScript, Vite, Tailwind; intake, chat, vision board shell |
-| `backend/app/` | FastAPI, validated contracts, settings, replaceable demo agent |
-| `backend/tests/` | API lifecycle and input validation checks |
-| `supabase/` | Local configuration, ordered migrations, fictional seed |
-| `scripts/` | Portfolio ingestion integration instructions |
-| `docs/BUILD_CHECKLIST.md` | Sprint tracks, integration decisions, acceptance criteria |
-| `docs/API.md` | Implemented endpoints and proposed API contracts |
-| `process_flow_diagram.png` | Original project process diagram |
-| `.github/` | Build/test workflow and PR template |
+| `frontend/` | React, TypeScript, Vite, Tailwind; intake, chat, vision board, concepts, brief |
+| `backend/app/` | FastAPI, live Gemini agent, portfolio/mockups/briefs services |
+| `backend/tests/` | Demo-mode API checks |
+| `supabase/` | Local config, migrations, seed florist |
+| `scripts/` | Portfolio bootstrap + ingest |
+| `docs/BUILD_CHECKLIST.md` | Original sprint checklist |
+| `docs/API.md` | Endpoint contracts |
 
 ## Check before a PR
 
-```powershell
+```bash
 npm run build
 npm run lint
 npm test
 ```
 
-Both dependency lockfiles are tracked. Validate database migrations against a running local Supabase instance.
+## Security notes
 
-## Before live client use
-
-This is a loopback-only starter, not a deployment. Add authenticated ownership of
-sessions, protected admin routes, durable state, rate limits, generation quotas,
-and explicit submission approval before exposing the API. Keep service-role keys
-server-side; never use a `VITE_` variable for secrets. RLS currently denies browser
-access to all five business tables; the backend must enforce authorization even
-when it uses the service role. Use signed URLs for private images and do not store
-private client content in public storage buckets.
-
-The florist must approve style descriptions, photo permissions, availability rules,
-and pricing guidance. Generated concepts are inspiration requiring review, never
-an exact product promise. Start with reference images and retrieval rather than
-claiming that a model has been trained on the portfolio.
+Keep service-role keys and `GEMINI_API_KEY` in root `.env` only (never `VITE_` vars).
+If a key was shared in chat, rotate it. Generated concepts are inspiration requiring
+florist review, not product promises.

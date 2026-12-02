@@ -1,11 +1,11 @@
-"""Draft live contracts shared by the four implementation tickets. Demo uses models.py."""
+"""Live contracts shared by portfolio, agent, concepts, and the API layer."""
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
 
 class Vision(BaseModel):
-    venue: str
+    venue: str = ""
     palette: list[str] = Field(default_factory=list)
     flowers: list[str] = Field(default_factory=list)
     arrangement: str = ""
@@ -15,19 +15,19 @@ class Vision(BaseModel):
 class PortfolioMatch(BaseModel):
     item_id: UUID
     caption: str
-    display_url: str  # Short-lived URL for this florist's approved portfolio photo.
+    display_url: str
 
 
 class GroundedTurn(BaseModel):
     reply: str
     vision: Vision
-    sources: list[PortfolioMatch]  # Only verified items cited in this answer.
+    sources: list[PortfolioMatch]
 
 
 class ConceptRequest(BaseModel):
     vision: Vision
     reference_ids: list[UUID] = Field(min_length=1, max_length=3)
-    request_id: UUID  # Reuse when retrying this exact confirmed design.
+    request_id: UUID
 
 
 class Concept(BaseModel):
@@ -35,3 +35,35 @@ class Concept(BaseModel):
     display_url: str
     vision: Vision
     reference_ids: list[UUID]
+    label: str = "AI concept — inspiration requiring florist review"
+
+
+class BriefRequest(BaseModel):
+    client_name: str = ""
+    client_email: str = ""
+    approved: bool = True
+
+
+class VisionBrief(BaseModel):
+    share_token: str
+    summary_markdown: str
+    share_path: str
+    share_url: str
+    pdf_path: str
+    emailed_to: str | None = None
+
+
+class BriefDisplay(BaseModel):
+    share_token: str
+    client_name: str = ""
+    wedding_date: str | None = None
+    budget_range: str = ""
+    vision: Vision = Field(default_factory=Vision)
+    summary_markdown: str
+    references: list[PortfolioMatch] = Field(default_factory=list)
+    concepts: list[Concept] = Field(default_factory=list)
+    pdf_path: str
+    share_url: str
+    disclaimer: str = (
+        "This brief is a communication aid, not a quote, availability promise, or exact product recipe."
+    )

@@ -1,18 +1,26 @@
-"""Local-only development API. State is intentionally in memory, lost on reload.
-
-Live integration belongs in these existing handlers. See docs/BUILD_CHECKLIST.md.
-"""
+"""Floral Agent API — demo (in-memory) and live (Supabase + Gemini) modes."""
+from __future__ import annotations
 
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
 
+from app.agent.live_runner import run_turn
 from app.agent.runner import reply
-from app.config import Settings
+from app.config import settings
+from app.contracts import BriefDisplay, BriefRequest, Concept, ConceptRequest, Vision, VisionBrief
 from app.models import ChatRequest, Intake, Message, Session
+from app.services.briefs import create_brief, get_brief_display, get_brief_pdf
+from app.services.mockups import ConceptConflictError, ConceptValidationError, create_concept
+from app.services.sessions import (
+    append_message,
+    create_live_session,
+    load_session,
+    update_session_vision,
+)
 
-settings = Settings()
-app = FastAPI(title="Floral Agent", version="0.1.0")
+app = FastAPI(title="Floral Agent", version="0.3.0")
 sessions: dict[UUID, Session] = {}
 
 
@@ -21,23 +29,108 @@ def health():
     return {"status": "ok", "mode": settings.app_mode}
 
 
-@app.post("/api/sessions", response_model=Session, status_code=201)
-def create_session(intake: Intake):
-    session = Session(id=uuid4(), intake=intake)
-    sessions[session.id] = session
-    return session
-
-
-@app.get("/api/sessions/{session_id}", response_model=Session)
-def get_session(session_id: UUID):
+def _demo_session_or_404(session_id: UUID) -> Session:
     if session_id not in sessions:
         raise HTTPException(404, "Session not found")
     return sessions[session_id]
 
 
+@app.post("/api/sessions", response_model=Session, status_code=201)
+async def create_session(intake: Intake):
+    if settings.app_mode == "live":
+        return create_live_session(intake)
+    session = Session(
+        id=uuid4(),
+        intake=intake,
+        vision=Vision(venue=intake.venue_type),
+        mode="demo",
+    )
+    sessions[session.id] = session
+    return session
+
+
+@app.get("/api/sessions/{session_id}", response_model=Session)
+async def get_session(session_id: UUID):
+    if settings.app_mode == "live":
+        try:
+            return load_session(session_id)
+        except KeyError:
+            raise HTTPException(404, "Session not found") from None
+    return _demo_session_or_404(session_id)
+
+
 @app.post("/api/sessions/{session_id}/chat", response_model=Session)
-def chat(session_id: UUID, request: ChatRequest):
-    session = get_session(session_id)
+async def chat(session_id: UUID, request: ChatRequest):
+    if settings.app_mode == "live":
+        try:
+            session = load_session(session_id)
+        except KeyError:
+            raise HTTPException(404, "Session not found") from None
+        append_message(session_id, "user", request.message)
+        history = session.messages
+        turn = await run_turn(settings.florist_id, history, session.vision, request.message)
+        append_message(
+            session_id,
+            "assistant",
+            turn.reply,
+            attached_item_ids=[source.item_id for source in turn.sources],
+        )
+        pinned = list(dict.fromkeys(session.pinned_item_ids + [s.item_id for s in turn.sources]))
+        update_session_vision(session_id, turn.vision, pinned_item_ids=pinned)
+        return load_session(session_id)
+
+    session = _demo_session_or_404(session_id)
     session.messages.append(Message(role="user", content=request.message))
     session.messages.append(Message(role="assistant", content=reply(session)))
     return session
+
+
+@app.post("/api/sessions/{session_id}/mockups", response_model=Concept)
+async def mockups(session_id: UUID, request: ConceptRequest):
+    if settings.app_mode != "live":
+        raise HTTPException(400, "Concept generation requires APP_MODE=live")
+    try:
+        load_session(session_id)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
+    try:
+        return await create_concept(settings.florist_id, session_id, request)
+    except ConceptValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ConceptConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/brief", response_model=VisionBrief)
+async def brief(session_id: UUID, request: BriefRequest):
+    if settings.app_mode != "live":
+        raise HTTPException(400, "Vision briefs require APP_MODE=live")
+    try:
+        load_session(session_id)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
+    try:
+        return create_brief(session_id, request)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.get("/api/briefs/{share_token}", response_model=BriefDisplay)
+async def read_brief(share_token: str):
+    try:
+        return get_brief_display(share_token)
+    except KeyError:
+        raise HTTPException(404, "Brief not found") from None
+
+
+@app.get("/api/briefs/{share_token}/pdf")
+async def download_brief_pdf(share_token: str):
+    try:
+        data = get_brief_pdf(share_token)
+    except KeyError:
+        raise HTTPException(404, "Brief PDF not found") from None
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="vision-brief-{share_token}.pdf"'},
+    )

@@ -1,20 +1,406 @@
-"""B. Implement a complete live turn here and call it from main.py in live mode."""
+"""B. Live retrieval-grounded chat turn for APP_MODE=live."""
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
 from uuid import UUID
 
+from google.genai import types
+from google.genai.errors import APIError, ClientError, ServerError
+
+from app.agent.system_prompt import SYSTEM_PROMPT
+from app.config import settings
 from app.contracts import GroundedTurn, Vision
+from app.db import get_client
+from app.gemini_client import get_genai
 from app.models import Message
+from app.openai_client import get_openai, openai_enabled
+from app.services.portfolio import matches_for_ids, search_portfolio
+
+MAX_TOOL_ROUNDS = 3
+CHAT_FALLBACKS = ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-2.0-flash")
+
+OPENAI_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_portfolio",
+            "description": "Search this florist's approved portfolio for style examples.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural language description of the desired look.",
+                    },
+                    "limit": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_vision",
+            "description": "Update the shared vision board from clarified preferences.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "venue": {"type": "string"},
+                    "palette": {"type": "array", "items": {"type": "string"}},
+                    "flowers": {"type": "array", "items": {"type": "string"}},
+                    "arrangement": {"type": "string"},
+                    "mood": {"type": "string"},
+                },
+            },
+        },
+    },
+]
+
+SEARCH_TOOL = types.Tool(
+    function_declarations=[
+        types.FunctionDeclaration(
+            name="search_portfolio",
+            description="Search this florist's approved portfolio for style examples.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(
+                        type=types.Type.STRING,
+                        description="Natural language description of the desired look.",
+                    ),
+                    "limit": types.Schema(type=types.Type.INTEGER),
+                },
+                required=["query"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="update_vision",
+            description="Update the shared vision board from clarified preferences.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "venue": types.Schema(type=types.Type.STRING),
+                    "palette": types.Schema(
+                        type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
+                    ),
+                    "flowers": types.Schema(
+                        type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
+                    ),
+                    "arrangement": types.Schema(type=types.Type.STRING),
+                    "mood": types.Schema(type=types.Type.STRING),
+                },
+            ),
+        ),
+    ]
+)
+
+
+def _chat_models() -> list[str]:
+    ordered = [settings.chat_model, *CHAT_FALLBACKS]
+    seen: set[str] = set()
+    models: list[str] = []
+    for model in ordered:
+        if model and model not in seen:
+            seen.add(model)
+            models.append(model)
+    return models
+
+
+def _generate_with_retries(client: Any, contents: list, config: types.GenerateContentConfig):
+    last_error: Exception | None = None
+    for index, model in enumerate(_chat_models()):
+        try:
+            return client.models.generate_content(
+                model=model, contents=contents, config=config
+            )
+        except (ServerError, ClientError, APIError) as exc:
+            last_error = exc
+            message = str(exc)
+            if index == 0 and ("429" in message or "503" in message or "UNAVAILABLE" in message):
+                time.sleep(2)
+                continue
+            continue
+    if last_error:
+        raise last_error
+    raise RuntimeError("Chat generation failed")
+
+
+def _load_florist(florist_id: UUID) -> dict[str, Any]:
+    result = (
+        get_client()
+        .table("florists")
+        .select("style_summary,seasonal_rules,pricing_tiers,name")
+        .eq("id", str(florist_id))
+        .limit(1)
+        .execute()
+    )
+    return result.data[0] if result.data else {}
+
+
+def _merge_vision(prior: Vision, patch: dict[str, Any]) -> Vision:
+    data = prior.model_dump()
+    for key in ("venue", "arrangement", "mood"):
+        value = patch.get(key)
+        if isinstance(value, str) and value.strip():
+            data[key] = value.strip()
+    for key in ("palette", "flowers"):
+        value = patch.get(key)
+        if isinstance(value, list) and value:
+            data[key] = [str(item).strip() for item in value if str(item).strip()]
+    return Vision.model_validate(data)
+
+
+def _extract_json(text: str) -> dict[str, Any] | None:
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+def _run_tool(
+    name: str,
+    args: dict[str, Any],
+    florist_id: UUID,
+    message: str,
+    vision: Vision,
+    retrieved_ids: list[UUID],
+) -> tuple[Any, Vision]:
+    if name == "search_portfolio":
+        query = str(args.get("query") or message)
+        limit = int(args.get("limit") or 3)
+        matches = search_portfolio(florist_id, query, limit=limit)
+        payload = []
+        for match in matches:
+            retrieved_ids.append(match.item_id)
+            payload.append({"item_id": str(match.item_id), "caption": match.caption})
+        result: Any = {"matches": payload, "note": "Cite only these item_ids."}
+        if not payload:
+            result["note"] = (
+                "No strong portfolio matches. Explain the gap and ask what to explore next."
+            )
+        return result, vision
+    if name == "update_vision":
+        vision = _merge_vision(vision, args)
+        return {"ok": True, "vision": vision.model_dump()}, vision
+    return {"error": f"Unknown tool {name}"}, vision
+
+
+def _finalize(
+    final_text: str,
+    vision: Vision,
+    retrieved_ids: list[UUID],
+    florist_id: UUID,
+) -> GroundedTurn:
+    parsed = _extract_json(final_text) or {}
+    reply = str(
+        parsed.get("reply")
+        or final_text
+        or (
+            "I can help refine your floral vision. Tell me more about colors, flowers, "
+            "or the feeling you want."
+        )
+    ).strip()
+    if isinstance(parsed.get("vision"), dict):
+        vision = _merge_vision(vision, parsed["vision"])
+
+    cited_raw = parsed.get("cited_item_ids") or []
+    cited: list[UUID] = []
+    allowed = {str(i) for i in retrieved_ids}
+    for value in cited_raw:
+        text = str(value)
+        if text in allowed:
+            cited.append(UUID(text))
+    if not cited and retrieved_ids:
+        cited = list(dict.fromkeys(retrieved_ids))[:3]
+    return GroundedTurn(
+        reply=reply, vision=vision, sources=matches_for_ids(cited, florist_id)
+    )
+
+
+def _search_fallback(florist_id: UUID, message: str, vision: Vision) -> GroundedTurn:
+    matches = search_portfolio(florist_id, message, limit=3)
+    retrieved_ids = [match.item_id for match in matches]
+    if matches:
+        bullets = "\n".join(f"- {match.caption}" for match in matches)
+        final_text = (
+            "Here are portfolio pieces that feel close to what you described "
+            "(chat model was temporarily unavailable, so this is a direct search result):\n"
+            f"{bullets}\n\n"
+            "Which of these silhouettes or color stories should we keep exploring?"
+        )
+        vision = _merge_vision(
+            vision,
+            {
+                "mood": vision.mood or "garden-inspired",
+                "palette": vision.palette or ["peach", "blush", "ivory"],
+            },
+        )
+    else:
+        final_text = (
+            "I couldn't reach the chat model just now, and I don't have a strong portfolio "
+            "match yet. Tell me more about colors, flowers, or arrangement types to search next."
+        )
+    return _finalize(final_text, vision, retrieved_ids, florist_id)
+
+
+async def _run_turn_openai(
+    florist_id: UUID,
+    history: list[Message],
+    prior_vision: Vision,
+    message: str,
+    system: str,
+) -> GroundedTurn:
+    vision = prior_vision.model_copy(deep=True)
+    retrieved_ids: list[UUID] = []
+    client = get_openai()
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for entry in history[-12:]:
+        messages.append({"role": entry.role, "content": entry.content})
+    messages.append({"role": "user", "content": message})
+
+    final_text = ""
+    for _ in range(MAX_TOOL_ROUNDS + 1):
+        response = client.chat.completions.create(
+            model=settings.openai_chat_model,
+            messages=messages,
+            tools=OPENAI_TOOLS,
+            temperature=0.4,
+        )
+        choice = response.choices[0].message
+        tool_calls = choice.tool_calls or []
+        if not tool_calls:
+            final_text = choice.content or ""
+            break
+        messages.append(
+            {
+                "role": "assistant",
+                "content": choice.content,
+                "tool_calls": [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.function.name,
+                            "arguments": call.function.arguments,
+                        },
+                    }
+                    for call in tool_calls
+                ],
+            }
+        )
+        for call in tool_calls:
+            args = json.loads(call.function.arguments or "{}")
+            result, vision = _run_tool(
+                call.function.name, args, florist_id, message, vision, retrieved_ids
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(result),
+                }
+            )
+    return _finalize(final_text, vision, retrieved_ids, florist_id)
+
+
+async def _run_turn_gemini(
+    florist_id: UUID,
+    history: list[Message],
+    prior_vision: Vision,
+    message: str,
+    system: str,
+) -> GroundedTurn:
+    vision = prior_vision.model_copy(deep=True)
+    retrieved_ids: list[UUID] = []
+    contents: list[types.Content] = []
+    for entry in history[-12:]:
+        contents.append(
+            types.Content(
+                role="user" if entry.role == "user" else "model",
+                parts=[types.Part.from_text(text=entry.content)],
+            )
+        )
+    contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
+
+    client = get_genai()
+    config = types.GenerateContentConfig(
+        system_instruction=system,
+        tools=[SEARCH_TOOL],
+        temperature=0.4,
+    )
+    final_text = ""
+    for _ in range(MAX_TOOL_ROUNDS + 1):
+        response = _generate_with_retries(client, contents, config)
+        candidate = response.candidates[0] if response.candidates else None
+        if not candidate or not candidate.content:
+            break
+        contents.append(candidate.content)
+        function_calls = [
+            part.function_call
+            for part in (candidate.content.parts or [])
+            if getattr(part, "function_call", None)
+        ]
+        if not function_calls:
+            final_text = response.text or ""
+            break
+        tool_parts: list[types.Part] = []
+        for call in function_calls:
+            args = dict(call.args or {})
+            result, vision = _run_tool(
+                call.name or "", args, florist_id, message, vision, retrieved_ids
+            )
+            tool_parts.append(
+                types.Part.from_function_response(
+                    name=call.name or "", response={"result": result}
+                )
+            )
+        contents.append(types.Content(role="user", parts=tool_parts))
+    return _finalize(final_text, vision, retrieved_ids, florist_id)
 
 
 async def run_turn(
-    florist_id: UUID, history: list[Message], prior_vision: Vision, message: str,
+    florist_id: UUID,
+    history: list[Message],
+    prior_vision: Vision,
+    message: str,
 ) -> GroundedTurn:
-    """Load approved florist style and rules. Interpret new preferences in the
-    context of history, preserving earlier choices unless the client revises them.
-    Let the chat model request search_portfolio for style/examples. Inject florist_id
-    from server context. Supply retrieved IDs and captions as evidence alongside
-    system_prompt.py, then ask the model for reply, updated vision and cited IDs.
-    Resolve IDs against actual tool results before returning sources. If evidence
-    is missing, explain the gap or ask a clarifying question. Bound tool iterations.
-    The API caller persists this turn and its source IDs in the owned session.
-    """
-    raise NotImplementedError("Implement retrieval-grounded chat")
+    florist = _load_florist(florist_id)
+    system = (
+        f"{SYSTEM_PROMPT}\n\nFlorist: {florist.get('name') or 'Studio'}\n"
+        f"Style summary: {florist.get('style_summary') or 'Not configured'}\n"
+        f"Seasonal rules JSON: {json.dumps(florist.get('seasonal_rules') or {})}\n"
+        f"Pricing guidance JSON: {json.dumps(florist.get('pricing_tiers') or {})}\n"
+        f"Current vision JSON: {prior_vision.model_dump_json()}\n"
+        "Always respond with a JSON object containing reply, vision, and cited_item_ids.\n"
+    )
+    errors: list[Exception] = []
+    if openai_enabled():
+        try:
+            return await _run_turn_openai(
+                florist_id, history, prior_vision, message, system
+            )
+        except Exception as exc:  # noqa: BLE001 — provider outages fall through
+            errors.append(exc)
+    if settings.gemini_api_key:
+        try:
+            return await _run_turn_gemini(
+                florist_id, history, prior_vision, message, system
+            )
+        except (ServerError, ClientError, APIError, RuntimeError) as exc:
+            errors.append(exc)
+    if errors:
+        print(f"[live_runner] providers failed: {errors[-1]}")
+    return _search_fallback(florist_id, message, prior_vision)
