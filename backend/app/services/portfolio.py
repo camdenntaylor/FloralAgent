@@ -11,6 +11,8 @@ from app.gemini_client import embed_values
 
 # Cosine distance threshold; lower is closer. Tuned for local demo relevance.
 WEAK_MATCH_DISTANCE = 0.55
+# Drop weaker results trailing far behind the best one; None disables. Tuned in docs/RETRIEVAL_EVAL.md.
+RELATIVE_MARGIN: float | None = None
 # Ask the database for this many times the requested results so duplicates can be dropped.
 CANDIDATE_MULTIPLIER = 5
 _COLOR_NAMES = {
@@ -36,22 +38,41 @@ def embed_text(text: str) -> list[float]:
 
 
 def rank_matches(
-    rows: list[dict], colors: list[str], limit: int, max_distance: float
+    rows: list[dict],
+    colors: list[str],
+    limit: int,
+    max_distance: float,
+    relative_margin: float | None = None,
 ) -> list[dict]:
     """Pick the rows to show from distance-ordered candidates (pure, no I/O).
 
-    Drops photos farther than ``max_distance`` (skipped when a color filter is active, since
-    the filter already narrowed the set), drops rows without an image, and keeps only the
-    first photo for each distinct caption. Shared with scripts/eval_retrieval.py so the
-    evaluation uses exactly the production selection logic.
+    Drops photos farther than ``max_distance``, drops rows without an image, and keeps only
+    the first photo for each distinct caption. A photo that carries every requested color
+    skips the distance check, because the color match is strong evidence on its own. A photo
+    that carries only some of the requested colors must also be semantically close. Rows
+    arrive ordered by color overlap, then distance. When ``relative_margin`` is set, photos
+    farther than the best candidate's distance plus the margin are dropped too, so weak
+    results do not pad the list behind a strong first result. Shared with
+    scripts/eval_retrieval.py so the evaluation uses exactly the production selection logic.
     """
     selected: list[dict] = []
     seen_captions: set[str] = set()
+    distances = [float(r["distance"]) for r in rows if r.get("distance") is not None]
+    best = min(distances) if distances else None
     for row in rows:
         if len(selected) >= limit:
             break
         distance = row.get("distance")
-        if not colors and (distance is None or float(distance) > max_distance):
+        overlap = row.get("color_overlap", len(colors))
+        full_color_match = bool(colors) and overlap >= len(colors)
+        if not full_color_match and (distance is None or float(distance) > max_distance):
+            continue
+        if (
+            not full_color_match
+            and relative_margin is not None
+            and best is not None
+            and float(distance) > best + relative_margin
+        ):
             continue
         if not row.get("object_path"):
             continue
@@ -66,7 +87,10 @@ def rank_matches(
 def search_portfolio(
     florist_id: UUID, query: str, limit: int = 3, *, colors: list[str] | None = None
 ) -> list[PortfolioMatch]:
-    """Filter by requested colors before ranking by cosine similarity.
+    """Rank by how many requested colors a photo carries, then by cosine similarity.
+
+    Requesting several colors no longer requires all of them on one photo: photos with every
+    color come first, then photos with some of them if they are also semantically close.
 
     Photos that share a caption score identically, so a plain top-N search can return the
     same description several times. Fetch extra candidates and keep one photo per distinct
@@ -89,7 +113,7 @@ def search_portfolio(
             caption=row.get("caption") or "",
             display_url=signed_url(PORTFOLIO_BUCKET, row["object_path"]),
         )
-        for row in rank_matches(rows, colors, limit, WEAK_MATCH_DISTANCE)
+        for row in rank_matches(rows, colors, limit, WEAK_MATCH_DISTANCE, RELATIVE_MARGIN)
     ]
 
 

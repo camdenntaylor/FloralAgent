@@ -28,6 +28,7 @@ from app.db import get_client, rpc
 from app.services import portfolio
 from app.services.portfolio import (
     CANDIDATE_MULTIPLIER,
+    RELATIVE_MARGIN,
     WEAK_MATCH_DISTANCE,
     embed_text,
     palette_from_text,
@@ -39,6 +40,7 @@ DEFAULT_REPORT = ROOT / "docs" / "RETRIEVAL_EVAL.md"
 DEFAULT_FLORIST_ID = "00000000-0000-0000-0000-000000000001"
 LIMIT = 3
 SWEEP = [0.35, 0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70]
+MARGINS = [None, 0.20, 0.15, 0.12, 0.10, 0.08, 0.05]
 MIN_RELEVANT_IN_CORPUS = 2
 FINDINGS_START = "<!-- FINDINGS:START -->"
 FINDINGS_END = "<!-- FINDINGS:END -->"
@@ -53,6 +55,11 @@ def is_relevant(item: dict, expect: dict) -> bool:
     colors = expect.get("colors")
     if colors and not set(colors) <= set(item.get("color_tags") or []):
         return False
+    partial = expect.get("colors_at_least")
+    if partial:
+        shared = set(partial["of"]) & set(item.get("color_tags") or [])
+        if len(shared) < partial["min"]:
+            return False
     flowers = expect.get("flowers")
     return not (flowers and not set(flowers) & set(item.get("flower_tags") or []))
 
@@ -135,7 +142,9 @@ def run(queries: list[dict], florist_id: str, corpus: dict[str, dict]) -> list[d
             }
         )
     for result in results:
-        picks = rank_matches(result["rows"], result["colors"], LIMIT, WEAK_MATCH_DISTANCE)
+        picks = rank_matches(
+            result["rows"], result["colors"], LIMIT, WEAK_MATCH_DISTANCE, RELATIVE_MARGIN
+        )
         result["picks"] = picks
         result["score"] = score_query(result["query"], picks, corpus)
     return results
@@ -207,6 +216,32 @@ def sweep_table(results: list[dict], corpus: dict[str, dict]) -> list[list[str]]
                 pct(mean([hit(r, cutoff) for r in no_color])),
                 pct(mean([answered(r, cutoff) for r in no_color])),
                 pct(mean([answered(r, cutoff) for r in off_topic])),
+            ]
+        )
+    return rows
+
+
+def margin_table(results: list[dict], corpus: dict[str, dict]) -> list[list[str]]:
+    on_topic = [r for r in results if not r["query"].get("expect_empty")]
+    off_topic = [r for r in results if r["query"].get("expect_empty")]
+    rows = []
+    for margin in MARGINS:
+        def scored(result: dict, margin: float | None = margin) -> tuple[dict, list[dict]]:
+            picks = rank_matches(result["rows"], result["colors"], LIMIT, WEAK_MATCH_DISTANCE, margin)
+            return score_query(result["query"], picks, corpus), picks
+
+        on = [scored(r) for r in on_topic]
+        off = [scored(r)[1] for r in off_topic]
+        label = "none" if margin is None else f"{margin:.2f}"
+        if margin == RELATIVE_MARGIN:
+            label += " (current)"
+        rows.append(
+            [
+                label,
+                pct(mean([float(s["hit"]) for s, _ in on])),
+                pct(mean([s["precision"] for s, _ in on])),
+                f"{mean([float(len(p)) for _, p in on]):.2f}",
+                pct(mean([float(bool(p)) for p in off])),
             ]
         )
     return rows
@@ -303,6 +338,16 @@ def build_report(results: list[dict], corpus: dict[str, dict], findings: str) ->
             sweep_table(results, corpus),
         ),
         "",
+        "## Relative margin sweep",
+        "",
+        ("Drops results whose distance exceeds the best result's distance plus the margin (at the "
+        "production cutoff). Partial or no color matches only; full color matches are always kept."),
+        "",
+        md_table(
+            ["margin", "hit@3", "precision@3", "avg results returned", "off-topic wrongly answered"],
+            margin_table(results, corpus),
+        ),
+        "",
         "## Per-query results",
         "",
         ("`relevant` is the number of photos in the portfolio that satisfy the expectation. `top dist` is the "
@@ -388,7 +433,7 @@ def main() -> int:
         findings = existing_findings(args.report)
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(build_report(results, corpus, findings), encoding="utf-8")
-        print(f"\nWrote {args.report.relative_to(ROOT)}")
+        print(f"\nWrote {args.report}")
     return 0
 
 

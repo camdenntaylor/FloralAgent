@@ -118,3 +118,19 @@ def test_rank_matches_ignores_cutoff_with_colors_and_skips_rows_without_image():
     rows[1]["object_path"] = ""
     picked = portfolio.rank_matches(rows, ["blue"], 3, 0.10)
     assert [r["caption"] for r in picked] == ["Blue bouquet", "Blue arch"]
+
+
+def test_rank_matches_full_color_match_skips_cutoff_but_partial_does_not():
+    rows = _rows(("All three", 0.90), ("Two of three, close", 0.40), ("Two of three, far", 0.80), ("One of three", 0.45))
+    for row, overlap in zip(rows, [3, 2, 2, 1], strict=True):
+        row["color_overlap"] = overlap
+    picked = portfolio.rank_matches(rows, ["peach", "blush", "ivory"], 4, 0.55)
+    assert [r["caption"] for r in picked] == ["All three", "Two of three, close", "One of three"]
+
+
+def test_rank_matches_partial_colors_returns_close_photos_instead_of_nothing():
+    rows = _rows(("Peach and ivory centerpiece", 0.35), ("Peach and ivory arch", 0.38))
+    for row in rows:
+        row["color_overlap"] = 2
+    picked = portfolio.rank_matches(rows, ["peach", "blush", "ivory"], 3, 0.55)
+    assert len(picked) == 2
