@@ -35,7 +35,7 @@ def _file_hash(path: Path) -> str:
 
 
 def _read_rows(manifest: Path) -> list[dict]:
-    with manifest.open(newline="", encoding="utf-8") as handle:
+    with manifest.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames or any(col not in reader.fieldnames for col in REQUIRED_COLUMNS):
             raise SystemExit(f"Manifest must include columns: {', '.join(REQUIRED_COLUMNS)}")

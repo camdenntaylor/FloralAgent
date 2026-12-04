@@ -1,13 +1,15 @@
 """B. Live retrieval-grounded chat turn for APP_MODE=live."""
 from __future__ import annotations
 
+import asyncio
 import json
-import time
+import logging
 from typing import Any
 from uuid import UUID
 
+import httpx
 from google.genai import types
-from google.genai.errors import APIError, ClientError, ServerError
+from google.genai.errors import APIError
 
 from app.agent.system_prompt import SYSTEM_PROMPT
 from app.config import settings
@@ -16,10 +18,13 @@ from app.db import get_client
 from app.gemini_client import get_genai
 from app.models import Message
 from app.openai_client import get_openai, openai_enabled
-from app.services.portfolio import matches_for_ids, search_portfolio
+from app.services.portfolio import matches_for_ids, palette_from_text, search_portfolio
 
+logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 3
-CHAT_FALLBACKS = ("gemini-3.5-flash", "gemini-3.8-flash", "gemini-2.0-flash")
+GEMINI_REQUEST_TIMEOUT_MS = 10_000
+GEMINI_TURN_TIMEOUT_SECONDS = 30
+CHAT_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
 
 OPENAI_TOOLS = [
     {
@@ -109,20 +114,19 @@ def _chat_models() -> list[str]:
     return models
 
 
-def _generate_with_retries(client: Any, contents: list, config: types.GenerateContentConfig):
+async def _generate_with_retries(client: Any, contents: list, config: types.GenerateContentConfig):
     last_error: Exception | None = None
-    for index, model in enumerate(_chat_models()):
+    for model in _chat_models():
         try:
-            return client.models.generate_content(
+            return await client.models.generate_content(
                 model=model, contents=contents, config=config
             )
-        except (ServerError, ClientError, APIError) as exc:
+        except APIError as exc:
             last_error = exc
-            message = str(exc)
-            if index == 0 and ("429" in message or "503" in message or "UNAVAILABLE" in message):
-                time.sleep(2)
-                continue
-            continue
+            logger.warning("Gemini chat model %s returned %s %s", model, exc.code, exc.status)
+        except (httpx.RequestError, TimeoutError) as exc:
+            last_error = exc
+            logger.warning("Gemini chat model %s failed: %s", model, type(exc).__name__)
     if last_error:
         raise last_error
     raise RuntimeError("Chat generation failed")
@@ -181,7 +185,8 @@ def _run_tool(
     if name == "search_portfolio":
         query = str(args.get("query") or message)
         limit = int(args.get("limit") or 3)
-        matches = search_portfolio(florist_id, query, limit=limit)
+        colors = palette_from_text(message)
+        matches = search_portfolio(florist_id, query, limit=limit, colors=colors or None)
         payload = []
         for match in matches:
             retrieved_ids.append(match.item_id)
@@ -231,28 +236,29 @@ def _finalize(
 
 
 def _search_fallback(florist_id: UUID, message: str, vision: Vision) -> GroundedTurn:
-    matches = search_portfolio(florist_id, message, limit=3)
+    colors = palette_from_text(message)
+    matches = search_portfolio(florist_id, message, limit=3, colors=colors)
     retrieved_ids = [match.item_id for match in matches]
     if matches:
         bullets = "\n".join(f"- {match.caption}" for match in matches)
         final_text = (
-            "Here are portfolio pieces that feel close to what you described "
-            "(chat model was temporarily unavailable, so this is a direct search result):\n"
+            "Live chat is unavailable for this turn. Here are results from the portfolio:\n"
             f"{bullets}\n\n"
             "Which of these silhouettes or color stories should we keep exploring?"
         )
-        vision = _merge_vision(
-            vision,
-            {
-                "mood": vision.mood or "garden-inspired",
-                "palette": vision.palette or ["peach", "blush", "ivory"],
-            },
+    elif colors:
+        final_text = (
+            "Live chat is unavailable for this turn. "
+            f"I found no portfolio photos tagged with all of these colors: {', '.join(colors)}. "
+            "Would you like to search for one of those colors?"
         )
     else:
         final_text = (
-            "I couldn't reach the chat model just now, and I don't have a strong portfolio "
-            "match yet. Tell me more about colors, flowers, or arrangement types to search next."
+            "Live chat is unavailable for this turn, and the portfolio search found no close "
+            "matches. Tell me more about the colors, flowers, or arrangement types to search for."
         )
+    if colors:
+        vision = _merge_vision(vision, {"palette": colors})
     return _finalize(final_text, vision, retrieved_ids, florist_id)
 
 
@@ -335,15 +341,16 @@ async def _run_turn_gemini(
         )
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=message)]))
 
-    client = get_genai()
+    client = get_genai().aio
     config = types.GenerateContentConfig(
+        http_options=types.HttpOptions(timeout=GEMINI_REQUEST_TIMEOUT_MS),
         system_instruction=system,
         tools=[SEARCH_TOOL],
         temperature=0.4,
     )
     final_text = ""
     for _ in range(MAX_TOOL_ROUNDS + 1):
-        response = _generate_with_retries(client, contents, config)
+        response = await _generate_with_retries(client, contents, config)
         candidate = response.candidates[0] if response.candidates else None
         if not candidate or not candidate.content:
             break
@@ -386,21 +393,19 @@ async def run_turn(
         f"Current vision JSON: {prior_vision.model_dump_json()}\n"
         "Always respond with a JSON object containing reply, vision, and cited_item_ids.\n"
     )
-    errors: list[Exception] = []
     if openai_enabled():
         try:
             return await _run_turn_openai(
                 florist_id, history, prior_vision, message, system
             )
         except Exception as exc:  # noqa: BLE001 — provider outages fall through
-            errors.append(exc)
+            logger.warning("OpenAI chat failed: %s", type(exc).__name__)
     if settings.gemini_api_key:
         try:
-            return await _run_turn_gemini(
-                florist_id, history, prior_vision, message, system
-            )
-        except (ServerError, ClientError, APIError, RuntimeError) as exc:
-            errors.append(exc)
-    if errors:
-        print(f"[live_runner] providers failed: {errors[-1]}")
+            async with asyncio.timeout(GEMINI_TURN_TIMEOUT_SECONDS):
+                return await _run_turn_gemini(
+                    florist_id, history, prior_vision, message, system
+                )
+        except (APIError, httpx.RequestError, RuntimeError, TimeoutError) as exc:
+            logger.warning("Gemini conversation fell back to portfolio search: %s", type(exc).__name__)
     return _search_fallback(florist_id, message, prior_vision)

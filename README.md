@@ -33,15 +33,24 @@ EMBEDDING_MODEL=gemini-embedding-2
 IMAGE_MODEL=gemini-2.5-flash-image
 ```
 
-Start local Supabase, then bootstrap portfolio data once:
+### Import the portfolio for local live search
+
+On each machine, start local Supabase and run the import from the repository root
+after configuring `.env` above. The importer expects `data/portfolio/manifest.csv`
+and the photos it lists in the same directory.
 
 ```bash
 npm run db:start
-# optional after schema changes:
-npm run db:reset
-uv run --project backend python scripts/bootstrap_portfolio.py
 uv run --project backend python scripts/ingest.py data/portfolio/manifest.csv --apply
 ```
+
+The import uploads the photos to local Supabase Storage and uses Gemini to embed
+their captions, arrangement types, colors, and flower tags for search. Run it once
+per local database. A normal Supabase restart preserves the imported portfolio.
+Rerun the command after a local database reset or when you add photos or update
+their metadata.
+
+### Run the app
 
 Run API and UI from the repo root:
 

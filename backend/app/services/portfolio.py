@@ -1,6 +1,7 @@
 """A. Search approved portfolio captions with the same text encoder used at import."""
 from __future__ import annotations
 
+import re
 from uuid import UUID
 
 from app.config import settings
@@ -10,6 +11,17 @@ from app.gemini_client import embed_values
 
 # Cosine distance threshold; lower is closer. Tuned for local demo relevance.
 WEAK_MATCH_DISTANCE = 0.55
+_COLOR_NAMES = {
+    "blue": "blue", "blush": "blush", "burgundy": "burgundy", "coral": "coral",
+    "green": "green", "ivory": "ivory", "lavender": "lavender", "orange": "orange",
+    "peach": "peach", "pink": "pink", "red": "red", "yellow": "yellow",
+    "cream": "ivory", "white": "ivory",
+}
+_COLOR_PATTERN = re.compile(r"\b(" + "|".join(_COLOR_NAMES) + r")\b", re.IGNORECASE)
+
+
+def palette_from_text(text: str) -> list[str]:
+    return list(dict.fromkeys(_COLOR_NAMES[match.lower()] for match in _COLOR_PATTERN.findall(text)))
 
 
 def embed_text(text: str) -> list[float]:
@@ -17,10 +29,11 @@ def embed_text(text: str) -> list[float]:
     return embed_values(text)
 
 
-def search_portfolio(florist_id: UUID, query: str, limit: int = 3) -> list[PortfolioMatch]:
-    """Embed query, rank approved rows within florist scope by cosine similarity,
-    discard weak matches and sign the private object paths for browser display.
-    """
+def search_portfolio(
+    florist_id: UUID, query: str, limit: int = 3, *, colors: list[str] | None = None
+) -> list[PortfolioMatch]:
+    """Filter by requested colors before ranking by cosine similarity."""
+    colors = palette_from_text(query) if colors is None else colors
     vector = embed_text(query)
     rows = rpc(
         "match_portfolio_items",
@@ -28,12 +41,13 @@ def search_portfolio(florist_id: UUID, query: str, limit: int = 3) -> list[Portf
             "p_florist_id": str(florist_id),
             "query_embedding": vector,
             "match_count": limit,
+            "required_colors": colors,
         },
     ) or []
     matches: list[PortfolioMatch] = []
     for row in rows:
-        distance = float(row.get("distance") or 1.0)
-        if distance > WEAK_MATCH_DISTANCE:
+        distance = row.get("distance")
+        if not colors and (distance is None or float(distance) > WEAK_MATCH_DISTANCE):
             continue
         object_path = row.get("object_path") or ""
         if not object_path:

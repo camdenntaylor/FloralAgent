@@ -10,7 +10,9 @@ DEMO_FLORIST_ID = UUID("00000000-0000-0000-0000-000000000001")
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=Path(__file__).resolve().parents[2] / ".env", extra="ignore"
+        env_file=Path(__file__).resolve().parents[2] / ".env",
+        env_ignore_empty=True,
+        extra="ignore",
     )
     app_mode: Literal["demo", "live"] = "demo"
     supabase_url: str = "http://127.0.0.1:54321"
