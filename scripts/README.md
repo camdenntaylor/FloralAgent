@@ -37,3 +37,18 @@ Dry-run without writes:
 ```bash
 uv run --project backend python scripts/ingest.py data/portfolio/manifest.csv
 ```
+
+## Evaluating retrieval
+
+`eval_retrieval.py` measures how well search finds the right photos. It reads the queries in `data/eval/retrieval_queries.json`, runs them against the portfolio that is already ingested (local Supabase running, `GEMINI_API_KEY` set), and writes `docs/RETRIEVAL_EVAL.md`.
+
+```powershell
+uv run --project backend python scripts/eval_retrieval.py              # run and write the report
+uv run --project backend python scripts/eval_retrieval.py --no-report  # terminal only
+```
+
+- A run uses one embedding call per query (36 now), so do not run it more than twice a minute on the free tier. The script waits and retries if it gets a 429.
+- A returned photo counts as relevant when its manifest `arrangement_type`, `colors` and `flowers` satisfy the query's `expect` block. Use `"expect_empty": true` for queries that should return nothing.
+- To add a query, append an object to `data/eval/retrieval_queries.json`. The script refuses to run if a query has fewer than 2 relevant photos in the portfolio.
+- The "Findings" block in the report is written by hand and survives re-runs. Everything else is regenerated.
+- Re-run it after changing captions, `WEAK_MATCH_DISTANCE` or the ranking logic in `backend/app/services/portfolio.py`.

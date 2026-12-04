@@ -35,6 +35,34 @@ def embed_text(text: str) -> list[float]:
     return embed_values(text)
 
 
+def rank_matches(
+    rows: list[dict], colors: list[str], limit: int, max_distance: float
+) -> list[dict]:
+    """Pick the rows to show from distance-ordered candidates (pure, no I/O).
+
+    Drops photos farther than ``max_distance`` (skipped when a color filter is active, since
+    the filter already narrowed the set), drops rows without an image, and keeps only the
+    first photo for each distinct caption. Shared with scripts/eval_retrieval.py so the
+    evaluation uses exactly the production selection logic.
+    """
+    selected: list[dict] = []
+    seen_captions: set[str] = set()
+    for row in rows:
+        if len(selected) >= limit:
+            break
+        distance = row.get("distance")
+        if not colors and (distance is None or float(distance) > max_distance):
+            continue
+        if not row.get("object_path"):
+            continue
+        caption_key = _caption_key(row.get("caption") or "")
+        if caption_key and caption_key in seen_captions:
+            continue
+        seen_captions.add(caption_key)
+        selected.append(row)
+    return selected
+
+
 def search_portfolio(
     florist_id: UUID, query: str, limit: int = 3, *, colors: list[str] | None = None
 ) -> list[PortfolioMatch]:
@@ -55,29 +83,14 @@ def search_portfolio(
             "required_colors": colors,
         },
     ) or []
-    matches: list[PortfolioMatch] = []
-    seen_captions: set[str] = set()
-    for row in rows:
-        if len(matches) >= limit:
-            break
-        distance = row.get("distance")
-        if not colors and (distance is None or float(distance) > WEAK_MATCH_DISTANCE):
-            continue
-        object_path = row.get("object_path") or ""
-        if not object_path:
-            continue
-        caption_key = _caption_key(row.get("caption") or "")
-        if caption_key and caption_key in seen_captions:
-            continue
-        seen_captions.add(caption_key)
-        matches.append(
-            PortfolioMatch(
-                item_id=UUID(str(row["id"])),
-                caption=row.get("caption") or "",
-                display_url=signed_url(PORTFOLIO_BUCKET, object_path),
-            )
+    return [
+        PortfolioMatch(
+            item_id=UUID(str(row["id"])),
+            caption=row.get("caption") or "",
+            display_url=signed_url(PORTFOLIO_BUCKET, row["object_path"]),
         )
-    return matches
+        for row in rank_matches(rows, colors, limit, WEAK_MATCH_DISTANCE)
+    ]
 
 
 def get_portfolio_rows(item_ids: list[UUID], florist_id: UUID) -> list[dict]:

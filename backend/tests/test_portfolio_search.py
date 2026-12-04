@@ -104,3 +104,17 @@ def test_search_with_colors_dedupes_but_keeps_distant_matches(monkeypatch):
         "Blue and yellow bouquet",
         "Yellow and blue table garland",
     ]
+
+
+def test_rank_matches_respects_custom_max_distance():
+    rows = _rows(("Near", 0.20), ("Middle", 0.40), ("Far", 0.60))
+    assert [r["caption"] for r in portfolio.rank_matches(rows, [], 3, 0.25)] == ["Near"]
+    assert [r["caption"] for r in portfolio.rank_matches(rows, [], 3, 0.45)] == ["Near", "Middle"]
+    assert len(portfolio.rank_matches(rows, [], 3, 0.70)) == 3
+
+
+def test_rank_matches_ignores_cutoff_with_colors_and_skips_rows_without_image():
+    rows = _rows(("Blue bouquet", 0.90), ("No image", 0.91), ("Blue arch", 0.95))
+    rows[1]["object_path"] = ""
+    picked = portfolio.rank_matches(rows, ["blue"], 3, 0.10)
+    assert [r["caption"] for r in picked] == ["Blue bouquet", "Blue arch"]
