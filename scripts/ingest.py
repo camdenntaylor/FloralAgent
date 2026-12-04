@@ -15,15 +15,22 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.config import settings  # noqa: E402
-from app.db import PORTFOLIO_BUCKET, get_client, upload_bytes  # noqa: E402
-from app.services.portfolio import embed_text, embedding_model_id  # noqa: E402
+from app.config import settings
+from app.db import PORTFOLIO_BUCKET, get_client, upload_bytes
+from app.services.portfolio import embed_text, embedding_model_id
 
 REQUIRED_COLUMNS = ("filename", "caption", "arrangement_type", "colors", "flowers")
+# Optional approval column. When the manifest has it, only rows marked as approved are indexed.
+REVIEWED_COLUMN = "reviewed"
+_REVIEWED_VALUES = {"true", "t", "yes", "y", "1"}
 
 
 def _split_tags(raw: str) -> list[str]:
     return [part.strip() for part in (raw or "").split("|") if part.strip()]
+
+
+def _is_reviewed(row: dict) -> bool:
+    return (row.get(REVIEWED_COLUMN) or "").strip().lower() in _REVIEWED_VALUES
 
 
 def _file_hash(path: Path) -> str:
@@ -43,16 +50,25 @@ def _read_rows(manifest: Path) -> list[dict]:
 
 
 def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
-    """CSV columns: filename,caption,arrangement_type,colors,flowers (tags use |)."""
+    """CSV columns: filename,caption,arrangement_type,colors,flowers (tags use |).
+
+    If a ``reviewed`` column is present, only rows marked TRUE are imported, so photos the
+    florist has not approved never reach clients.
+    """
     rows = _read_rows(manifest)
     base = manifest.parent
     prepared: list[dict] = []
     missing: list[str] = []
     seen_hashes: set[str] = set()
     duplicates: list[str] = []
+    unreviewed: list[str] = []
+    has_reviewed_column = bool(rows) and REVIEWED_COLUMN in rows[0]
 
     for row in rows:
         filename = (row.get("filename") or "").strip()
+        if has_reviewed_column and not _is_reviewed(row):
+            unreviewed.append(filename)
+            continue
         path = (base / filename).resolve()
         if not path.is_file():
             missing.append(filename)
@@ -79,6 +95,8 @@ def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
         "valid": len(prepared),
         "missing": missing,
         "duplicates": duplicates,
+        "reviewed_column": has_reviewed_column,
+        "skipped_unreviewed": len(unreviewed),
         "apply": apply,
     }, indent=2))
     if missing:

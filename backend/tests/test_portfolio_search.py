@@ -32,8 +32,75 @@ def test_portfolio_passes_required_tags_to_search_rpc(monkeypatch):
     def match(name, params):
         assert name == "match_portfolio_items"
         assert params["required_colors"] == ["ivory", "blue"]
-        assert params["match_count"] == 2
+        assert params["match_count"] == 2 * portfolio.CANDIDATE_MULTIPLIER
         return []
 
     monkeypatch.setattr(portfolio, "rpc", match)
     assert portfolio.search_portfolio(FLORIST_ID, "White, ivory and blue", limit=2) == []
+
+
+def _rows(*items):
+    return [
+        {
+            "id": f"00000000-0000-0000-0000-{index:012d}",
+            "caption": caption,
+            "object_path": f"florist/{index}.jpg",
+            "distance": distance,
+        }
+        for index, (caption, distance) in enumerate(items, start=1)
+    ]
+
+
+def _stub_search(monkeypatch, rows):
+    monkeypatch.setattr(portfolio, "embed_text", lambda query: [1.0])
+    monkeypatch.setattr(portfolio, "rpc", lambda name, params: rows)
+    monkeypatch.setattr(portfolio, "signed_url", lambda bucket, path: f"signed://{path}")
+
+
+def test_search_returns_one_photo_per_distinct_caption(monkeypatch):
+    _stub_search(
+        monkeypatch,
+        _rows(
+            ("Loose garden centerpiece", 0.10),
+            ("loose  garden  centerpiece", 0.11),  # same caption, different spacing and case
+            ("Loose garden centerpiece", 0.12),
+            ("Ivory arch with greenery", 0.20),
+            ("Pink bridal bouquet", 0.30),
+        ),
+    )
+    matches = portfolio.search_portfolio(FLORIST_ID, "garden centerpiece", limit=3)
+    assert [match.caption for match in matches] == [
+        "Loose garden centerpiece",
+        "Ivory arch with greenery",
+        "Pink bridal bouquet",
+    ]
+    assert len({match.item_id for match in matches}) == 3
+
+
+def test_search_still_drops_weak_matches_after_dedupe(monkeypatch):
+    _stub_search(
+        monkeypatch,
+        _rows(
+            ("Loose garden centerpiece", 0.10),
+            ("Loose garden centerpiece", 0.11),
+            ("Unrelated photo", portfolio.WEAK_MATCH_DISTANCE + 0.1),
+        ),
+    )
+    matches = portfolio.search_portfolio(FLORIST_ID, "garden centerpiece", limit=3)
+    assert [match.caption for match in matches] == ["Loose garden centerpiece"]
+
+
+def test_search_with_colors_dedupes_but_keeps_distant_matches(monkeypatch):
+    _stub_search(
+        monkeypatch,
+        _rows(
+            ("Blue and yellow bouquet", 0.80),
+            ("Blue and yellow bouquet", 0.81),
+            ("Yellow and blue table garland", 0.90),
+        ),
+    )
+    matches = portfolio.search_portfolio(FLORIST_ID, "blue and yellow", limit=3)
+    assert [match.caption for match in matches] == [
+        "Blue and yellow bouquet",
+        "Yellow and blue table garland",
+    ]

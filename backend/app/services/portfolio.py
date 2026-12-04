@@ -11,6 +11,8 @@ from app.gemini_client import embed_values
 
 # Cosine distance threshold; lower is closer. Tuned for local demo relevance.
 WEAK_MATCH_DISTANCE = 0.55
+# Ask the database for this many times the requested results so duplicates can be dropped.
+CANDIDATE_MULTIPLIER = 5
 _COLOR_NAMES = {
     "blue": "blue", "blush": "blush", "burgundy": "burgundy", "coral": "coral",
     "green": "green", "ivory": "ivory", "lavender": "lavender", "orange": "orange",
@@ -24,6 +26,10 @@ def palette_from_text(text: str) -> list[str]:
     return list(dict.fromkeys(_COLOR_NAMES[match.lower()] for match in _COLOR_PATTERN.findall(text)))
 
 
+def _caption_key(caption: str) -> str:
+    return " ".join(caption.lower().split())
+
+
 def embed_text(text: str) -> list[float]:
     """Use EMBEDDING_MODEL for reviewed captions and search queries. Validate 1536 dimensions."""
     return embed_values(text)
@@ -32,7 +38,12 @@ def embed_text(text: str) -> list[float]:
 def search_portfolio(
     florist_id: UUID, query: str, limit: int = 3, *, colors: list[str] | None = None
 ) -> list[PortfolioMatch]:
-    """Filter by requested colors before ranking by cosine similarity."""
+    """Filter by requested colors before ranking by cosine similarity.
+
+    Photos that share a caption score identically, so a plain top-N search can return the
+    same description several times. Fetch extra candidates and keep one photo per distinct
+    caption, in ranked order, until ``limit`` results are collected.
+    """
     colors = palette_from_text(query) if colors is None else colors
     vector = embed_text(query)
     rows = rpc(
@@ -40,18 +51,25 @@ def search_portfolio(
         {
             "p_florist_id": str(florist_id),
             "query_embedding": vector,
-            "match_count": limit,
+            "match_count": max(limit, 1) * CANDIDATE_MULTIPLIER,
             "required_colors": colors,
         },
     ) or []
     matches: list[PortfolioMatch] = []
+    seen_captions: set[str] = set()
     for row in rows:
+        if len(matches) >= limit:
+            break
         distance = row.get("distance")
         if not colors and (distance is None or float(distance) > WEAK_MATCH_DISTANCE):
             continue
         object_path = row.get("object_path") or ""
         if not object_path:
             continue
+        caption_key = _caption_key(row.get("caption") or "")
+        if caption_key and caption_key in seen_captions:
+            continue
+        seen_captions.add(caption_key)
         matches.append(
             PortfolioMatch(
                 item_id=UUID(str(row["id"])),
