@@ -78,6 +78,9 @@ npm run db:reset   # disposable local data only
 npm run db:stop
 ```
 
+After pulling a branch that adds a file under `supabase/migrations/`, apply it without wiping your
+data: `npx supabase migration up`. (`db:reset` also applies it but deletes the ingested portfolio.)
+
 Studio: [http://127.0.0.1:54323](http://127.0.0.1:54323)
 
 ## Repository map

@@ -1,5 +1,5 @@
 {
- "_comment": "Ground truth comes from data/portfolio/manifest.csv metadata. A returned photo is relevant when it satisfies every key in 'expect': arrangement_type (any of), colors (all of), flowers (any of). expect_empty means the search should return nothing.",
+ "_comment": "Ground truth comes from data/portfolio/manifest.csv metadata. A returned photo is relevant when it satisfies every key in 'expect': arrangement_type (any of), colors (all of), flowers (any of). expect_empty means the search should return nothing. colors_at_least {of, min}: relevant when the photo carries at least 'min' of the listed colors (used for requests whose colors never all appear together).",
  "queries": [
   {
    "id": "type-bridal-bouquet",
@@ -332,6 +332,58 @@
      "blue",
      "yellow"
     ]
+   }
+  },
+  {
+   "id": "partial-peach-blush-ivory",
+   "category": "multi_color_partial",
+   "text": "peach, blush and ivory centerpiece",
+   "expect": {
+    "arrangement_type": [
+     "centerpiece",
+     "table_arrangement"
+    ],
+    "colors_at_least": {
+     "of": [
+      "peach",
+      "blush",
+      "ivory"
+     ],
+     "min": 2
+    }
+   }
+  },
+  {
+   "id": "partial-peach-blush",
+   "category": "multi_color_partial",
+   "text": "peach and blush flowers",
+   "expect": {
+    "colors_at_least": {
+     "of": [
+      "peach",
+      "blush"
+     ],
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "partial-burgundy-blush-bouquet",
+   "category": "multi_color_partial",
+   "text": "burgundy and blush bouquet",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ],
+    "colors_at_least": {
+     "of": [
+      "burgundy",
+      "blush"
+     ],
+     "min": 1
+    }
    }
   },
   {

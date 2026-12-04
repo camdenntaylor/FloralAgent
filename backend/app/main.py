@@ -68,7 +68,9 @@ async def chat(session_id: UUID, request: ChatRequest):
             raise HTTPException(404, "Session not found") from None
         append_message(session_id, "user", request.message)
         history = session.messages
-        turn = await run_turn(settings.florist_id, history, session.vision, request.message)
+        turn = await run_turn(
+            settings.florist_id, history, session.vision, request.message, session.intake
+        )
         append_message(
             session_id,
             "assistant",
