@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 from uuid import UUID
 
@@ -16,7 +17,7 @@ from app.config import settings
 from app.contracts import GroundedTurn, Vision
 from app.db import get_client
 from app.gemini_client import get_genai
-from app.models import Message
+from app.models import Intake, Message
 from app.openai_client import get_openai, openai_enabled
 from app.services.portfolio import matches_for_ids, palette_from_text, search_portfolio
 
@@ -203,6 +204,20 @@ def _run_tool(
     return {"error": f"Unknown tool {name}"}, vision
 
 
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+_UUID_LIST = re.compile(
+    rf"(?:\b(?:items?|photos?|images?|ids?)\b[\s:#]*)?{_UUID}(?:\s*(?:,|;|and|&)\s*(?:and\s+)?{_UUID})*",
+    re.IGNORECASE,
+)
+
+
+def scrub_item_ids(text: str) -> str:
+    """Replace raw portfolio item IDs in reply text. IDs belong in cited_item_ids, not prose."""
+    cleaned = _UUID_LIST.sub("the examples shown here", text)
+    cleaned = re.sub(r"\(\s*the examples shown here\s*\)", "the examples shown here", cleaned)
+    return re.sub(r"[ \t]{2,}", " ", cleaned)
+
+
 def _finalize(
     final_text: str,
     vision: Vision,
@@ -218,6 +233,7 @@ def _finalize(
             "or the feeling you want."
         )
     ).strip()
+    reply = scrub_item_ids(reply)
     if isinstance(parsed.get("vision"), dict):
         vision = _merge_vision(vision, parsed["vision"])
 
@@ -378,15 +394,38 @@ async def _run_turn_gemini(
     return _finalize(final_text, vision, retrieved_ids, florist_id)
 
 
+def client_details(intake: Intake | None) -> str:
+    """Summarize what the client already told us on the intake form, for the system prompt."""
+    if intake is None:
+        return "Client details from the intake form: none provided."
+    undecided = {"", "not sure yet"}
+    lines = ["Client details from the intake form (already answered, do not ask for these again):"]
+    lines.append(f"- Venue type: {intake.venue_type}")
+    if intake.wedding_date:
+        lines.append(f"- Wedding date: {intake.wedding_date.isoformat()}")
+    else:
+        lines.append("- Wedding date: not given yet (you may ask once, briefly)")
+    budget = intake.budget_range.strip()
+    if budget.lower() in undecided:
+        lines.append("- Budget: client is not sure yet (you may ask once, briefly)")
+    else:
+        lines.append(f"- Budget: {budget}")
+    needed = {name: count for name, count in intake.needed_items.items() if count}
+    if needed:
+        lines.append("- Items needed: " + ", ".join(f"{count} x {name}" for name, count in needed.items()))
+    return "\n".join(lines)
+
+
 async def run_turn(
     florist_id: UUID,
     history: list[Message],
     prior_vision: Vision,
     message: str,
+    intake: Intake | None = None,
 ) -> GroundedTurn:
     florist = _load_florist(florist_id)
     system = (
-        f"{SYSTEM_PROMPT}\n\nFlorist: {florist.get('name') or 'Studio'}\n"
+        f"{SYSTEM_PROMPT}\n\n{client_details(intake)}\n\nFlorist: {florist.get('name') or 'Studio'}\n"
         f"Style summary: {florist.get('style_summary') or 'Not configured'}\n"
         f"Seasonal rules JSON: {json.dumps(florist.get('seasonal_rules') or {})}\n"
         f"Pricing guidance JSON: {json.dumps(florist.get('pricing_tiers') or {})}\n"

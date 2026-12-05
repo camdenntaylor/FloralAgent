@@ -1,0 +1,438 @@
+{
+ "_comment": "Ground truth comes from data/portfolio/manifest.csv metadata. A returned photo is relevant when it satisfies every key in 'expect': arrangement_type (any of), colors (all of), flowers (any of). expect_empty means the search should return nothing. colors_at_least {of, min}: relevant when the photo carries at least 'min' of the listed colors (used for requests whose colors never all appear together).",
+ "queries": [
+  {
+   "id": "type-bridal-bouquet",
+   "category": "arrangement_type",
+   "text": "bridal bouquet",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ]
+   }
+  },
+  {
+   "id": "type-ceremony-arch",
+   "category": "arrangement_type",
+   "text": "flowers for the ceremony arch",
+   "expect": {
+    "arrangement_type": [
+     "ceremony_arch",
+     "ceremony_flowers"
+    ]
+   }
+  },
+  {
+   "id": "type-mantel",
+   "category": "arrangement_type",
+   "text": "mantel arrangement",
+   "expect": {
+    "arrangement_type": [
+     "mantel"
+    ]
+   }
+  },
+  {
+   "id": "type-boutonniere",
+   "category": "arrangement_type",
+   "text": "boutonnieres for the groomsmen",
+   "expect": {
+    "arrangement_type": [
+     "boutonniere",
+     "personal_flowers"
+    ]
+   }
+  },
+  {
+   "id": "type-bud-vases",
+   "category": "arrangement_type",
+   "text": "small bud vases for the tables",
+   "expect": {
+    "arrangement_type": [
+     "bud_vases"
+    ]
+   }
+  },
+  {
+   "id": "type-cake",
+   "category": "arrangement_type",
+   "text": "flowers to decorate a wedding cake",
+   "expect": {
+    "arrangement_type": [
+     "cake_flowers"
+    ]
+   }
+  },
+  {
+   "id": "type-welcome-sign",
+   "category": "arrangement_type",
+   "text": "a welcome sign with flowers",
+   "expect": {
+    "arrangement_type": [
+     "welcome_sign"
+    ]
+   }
+  },
+  {
+   "id": "type-table-garland",
+   "category": "arrangement_type",
+   "text": "long table garland runner",
+   "expect": {
+    "arrangement_type": [
+     "table_garland"
+    ]
+   }
+  },
+  {
+   "id": "color-pink-bouquet",
+   "category": "color",
+   "text": "pink bridal bouquet",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ],
+    "colors": [
+     "pink"
+    ]
+   }
+  },
+  {
+   "id": "color-peach-centerpiece",
+   "category": "color",
+   "text": "peach centerpiece",
+   "expect": {
+    "arrangement_type": [
+     "centerpiece",
+     "table_arrangement"
+    ],
+    "colors": [
+     "peach"
+    ]
+   }
+  },
+  {
+   "id": "color-orange",
+   "category": "color",
+   "text": "orange flowers",
+   "expect": {
+    "colors": [
+     "orange"
+    ]
+   }
+  },
+  {
+   "id": "color-coral",
+   "category": "color",
+   "text": "coral arrangement",
+   "expect": {
+    "colors": [
+     "coral"
+    ]
+   }
+  },
+  {
+   "id": "color-lavender",
+   "category": "color",
+   "text": "lavender flowers",
+   "expect": {
+    "colors": [
+     "lavender"
+    ]
+   }
+  },
+  {
+   "id": "multi-peach-ivory-centerpiece",
+   "category": "multi_color",
+   "text": "peach and ivory centerpiece",
+   "expect": {
+    "arrangement_type": [
+     "centerpiece",
+     "table_arrangement"
+    ],
+    "colors": [
+     "peach",
+     "ivory"
+    ]
+   }
+  },
+  {
+   "id": "multi-blush-ivory-bouquet",
+   "category": "multi_color",
+   "text": "blush and ivory bouquet",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ],
+    "colors": [
+     "blush",
+     "ivory"
+    ]
+   }
+  },
+  {
+   "id": "multi-coral-peach",
+   "category": "multi_color",
+   "text": "coral and peach flowers",
+   "expect": {
+    "colors": [
+     "coral",
+     "peach"
+    ]
+   }
+  },
+  {
+   "id": "flower-peony",
+   "category": "flower",
+   "text": "peony bouquet",
+   "expect": {
+    "flowers": [
+     "peony"
+    ]
+   }
+  },
+  {
+   "id": "flower-dahlia",
+   "category": "flower",
+   "text": "dahlias",
+   "expect": {
+    "flowers": [
+     "dahlia"
+    ]
+   }
+  },
+  {
+   "id": "flower-sweet-pea",
+   "category": "flower",
+   "text": "sweet peas",
+   "expect": {
+    "flowers": [
+     "sweet pea"
+    ]
+   }
+  },
+  {
+   "id": "flower-hydrangea",
+   "category": "flower",
+   "text": "hydrangea arrangement",
+   "expect": {
+    "flowers": [
+     "hydrangea"
+    ]
+   }
+  },
+  {
+   "id": "para-reception-tables",
+   "category": "paraphrase",
+   "text": "something to put on the tables at my reception",
+   "expect": {
+    "arrangement_type": [
+     "centerpiece",
+     "table_arrangement",
+     "bud_vases",
+     "table_garland"
+    ]
+   }
+  },
+  {
+   "id": "para-aisle-carry",
+   "category": "paraphrase",
+   "text": "what I carry down the aisle",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets",
+     "personal_flowers"
+    ]
+   }
+  },
+  {
+   "id": "para-fireplace",
+   "category": "paraphrase",
+   "text": "flowers to go above the fireplace",
+   "expect": {
+    "arrangement_type": [
+     "mantel"
+    ]
+   }
+  },
+  {
+   "id": "para-vows",
+   "category": "paraphrase",
+   "text": "decor for where we say our vows",
+   "expect": {
+    "arrangement_type": [
+     "ceremony_arch",
+     "ceremony_flowers",
+     "aisle_flowers"
+    ]
+   }
+  },
+  {
+   "id": "hard-arch-delphinium",
+   "category": "combined",
+   "text": "ceremony arch with delphinium",
+   "expect": {
+    "arrangement_type": [
+     "ceremony_arch",
+     "ceremony_flowers"
+    ],
+    "flowers": [
+     "delphinium"
+    ]
+   }
+  },
+  {
+   "id": "hard-peony-pink-bouquet",
+   "category": "combined",
+   "text": "pink bridal bouquet with peonies",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ],
+    "colors": [
+     "pink"
+    ],
+    "flowers": [
+     "peony"
+    ]
+   }
+  },
+  {
+   "id": "hard-ivory-green-mantel",
+   "category": "combined",
+   "text": "ivory and green mantel",
+   "expect": {
+    "arrangement_type": [
+     "mantel"
+    ],
+    "colors": [
+     "ivory",
+     "green"
+    ]
+   }
+  },
+  {
+   "id": "hard-blue-yellow-bud-vases",
+   "category": "combined",
+   "text": "blue and yellow bud vases",
+   "expect": {
+    "arrangement_type": [
+     "bud_vases"
+    ],
+    "colors": [
+     "blue",
+     "yellow"
+    ]
+   }
+  },
+  {
+   "id": "partial-peach-blush-ivory",
+   "category": "multi_color_partial",
+   "text": "peach, blush and ivory centerpiece",
+   "expect": {
+    "arrangement_type": [
+     "centerpiece",
+     "table_arrangement"
+    ],
+    "colors_at_least": {
+     "of": [
+      "peach",
+      "blush",
+      "ivory"
+     ],
+     "min": 2
+    }
+   }
+  },
+  {
+   "id": "partial-peach-blush",
+   "category": "multi_color_partial",
+   "text": "peach and blush flowers",
+   "expect": {
+    "colors_at_least": {
+     "of": [
+      "peach",
+      "blush"
+     ],
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "partial-burgundy-blush-bouquet",
+   "category": "multi_color_partial",
+   "text": "burgundy and blush bouquet",
+   "expect": {
+    "arrangement_type": [
+     "bridal_bouquet",
+     "bouquet",
+     "bridesmaid_bouquets"
+    ],
+    "colors_at_least": {
+     "of": [
+      "burgundy",
+      "blush"
+     ],
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "off-car",
+   "category": "off_topic",
+   "text": "used car for sale",
+   "expect_empty": true
+  },
+  {
+   "id": "off-python",
+   "category": "off_topic",
+   "text": "python programming tutorial",
+   "expect_empty": true
+  },
+  {
+   "id": "off-tax",
+   "category": "off_topic",
+   "text": "quarterly tax filing deadline",
+   "expect_empty": true
+  },
+  {
+   "id": "off-dress",
+   "category": "off_topic",
+   "text": "wedding dress with a long train",
+   "expect_empty": true
+  },
+  {
+   "id": "off-photographer",
+   "category": "off_topic",
+   "text": "wedding photographer pricing",
+   "expect_empty": true
+  },
+  {
+   "id": "off-catering",
+   "category": "off_topic",
+   "text": "catering menu for 150 guests",
+   "expect_empty": true
+  },
+  {
+   "id": "off-houseplant",
+   "category": "off_topic",
+   "text": "how to care for a houseplant",
+   "expect_empty": true
+  },
+  {
+   "id": "off-balloons",
+   "category": "off_topic",
+   "text": "birthday party balloons",
+   "expect_empty": true
+  }
+ ]
+}

@@ -50,6 +50,12 @@ per local database. A normal Supabase restart preserves the imported portfolio.
 Rerun the command after a local database reset or when you add photos or update
 their metadata.
 
+Only rows marked `reviewed = TRUE` in the manifest are imported (see
+`scripts/README.md`). The demo manifest marks every row reviewed; in a real deployment
+the florist approves photos and captions first. On the Gemini free tier the embedding
+limit is 100 requests per minute, so a full import of about 160 photos can stop with a
+429 error. Wait a minute and rerun it; rows are matched by file hash and updated in place.
+
 ### Run the app
 
 Run API and UI from the repo root:
@@ -71,6 +77,9 @@ npm run db:status
 npm run db:reset   # disposable local data only
 npm run db:stop
 ```
+
+After pulling a branch that adds a file under `supabase/migrations/`, apply it without wiping your
+data: `npx supabase migration up`. (`db:reset` also applies it but deletes the ingested portfolio.)
 
 Studio: [http://127.0.0.1:54323](http://127.0.0.1:54323)
 
