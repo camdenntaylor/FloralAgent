@@ -7,6 +7,7 @@ Live and demo modes share the same routes. `GET /api/health` reports `mode`.
 | Endpoint | Request | Response |
 | --- | --- | --- |
 | GET /api/health | — | `{status, mode}` |
+| POST /api/generate-image | `{"prompt":"..."}` | `{mime_type, data_url}` from Nano Banana. Works in demo mode. Requires `GEMINI_API_KEY`. |
 | POST /api/sessions | Intake (`venue_type`, optional date/budget/name/email/`needed_items`) | Session with `vision` initialized from intake |
 | GET /api/sessions/{id} | Owned session id | Conversation, sources with fresh signed URLs, vision, concepts, brief token |
 | POST /api/sessions/{id}/chat | `{"message":"..."}` | Session with appended messages; live mode attaches verified `sources` and updates `vision` |

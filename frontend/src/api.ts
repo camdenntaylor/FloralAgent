@@ -101,3 +101,9 @@ export const createBrief = (
 ) => request<VisionBrief>(`/sessions/${id}/brief`, { method: 'POST', body: JSON.stringify(body) });
 
 export const fetchBrief = (token: string) => request<BriefDisplay>(`/briefs/${token}`);
+
+export const generateImage = (prompt: string) =>
+  request<{ mime_type: string; data_url: string }>('/generate-image', {
+    method: 'POST',
+    body: JSON.stringify({ prompt }),
+  });

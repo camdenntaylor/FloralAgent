@@ -170,6 +170,9 @@ export function Studio() {
             <button type="button" className="hero-cta" onClick={scrollToStudio}>
               Start your vision →
             </button>
+            <p className="hero-aside">
+              <a href="/generate">Generate an arrangement image</a>
+            </p>
           </div>
         </section>
       )}

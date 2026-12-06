@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
+from pydantic import BaseModel, Field, field_validator
 
 from app.agent.live_runner import run_turn
 from app.agent.runner import reply
@@ -12,6 +13,7 @@ from app.config import settings
 from app.contracts import BriefDisplay, BriefRequest, Concept, ConceptRequest, Vision, VisionBrief
 from app.models import ChatRequest, Intake, Message, Session
 from app.services.briefs import create_brief, get_brief_display, get_brief_pdf
+from app.services.image_gen import ImageGenError, as_data_url, generate_arrangement_image
 from app.services.mockups import ConceptConflictError, ConceptValidationError, create_concept
 from app.services.sessions import (
     append_message,
@@ -24,9 +26,35 @@ app = FastAPI(title="Floral Agent", version="0.3.0")
 sessions: dict[UUID, Session] = {}
 
 
+class GenerateImageRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("prompt")
+    @classmethod
+    def not_blank(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("Describe the arrangement you want to see.")
+        return cleaned
+
+
+class GenerateImageResponse(BaseModel):
+    mime_type: str
+    data_url: str
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "mode": settings.app_mode}
+
+
+@app.post("/api/generate-image", response_model=GenerateImageResponse)
+def generate_image(request: GenerateImageRequest):
+    try:
+        image_bytes, mime_type = generate_arrangement_image(request.prompt)
+    except ImageGenError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return GenerateImageResponse(mime_type=mime_type, data_url=as_data_url(image_bytes, mime_type))
 
 
 def _demo_session_or_404(session_id: UUID) -> Session:
