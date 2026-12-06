@@ -1,11 +1,13 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BriefPage } from './BriefPage';
+import { GeneratePage } from './GeneratePage';
 import { Studio } from './Studio';
 import './style.css';
 
 function App() {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/generate') return <GeneratePage />;
   const briefMatch = path.match(/^\/brief\/([^/]+)$/);
   if (briefMatch) return <BriefPage token={decodeURIComponent(briefMatch[1])} />;
   return <Studio />;

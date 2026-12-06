@@ -107,6 +107,39 @@ button, input, select, textarea { font: inherit; }
   transition: transform 180ms ease, background 180ms ease;
 }
 .hero-cta:hover { transform: translateY(-2px); background: #fff; }
+.hero-aside { margin: 18px 0 0; }
+.hero-aside a { color: var(--ink); }
+
+.generate-page {
+  min-height: 100vh;
+  background: linear-gradient(180deg, #0f241c 0%, #1a3a2c 220px, #e7eee6 220px);
+}
+.generate-hero {
+  width: min(760px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 36px 0 28px;
+  color: var(--ink);
+}
+.generate-hero h1 {
+  font-family: var(--display);
+  font-weight: 400;
+  font-size: clamp(2.2rem, 5vw, 3.4rem);
+  margin: 8px 0 10px;
+}
+.generate-hero p { max-width: 38rem; line-height: 1.6; color: var(--ink-muted); }
+.generate-hero .eyebrow { color: var(--accent); }
+.generate-back { color: var(--ink); text-decoration: none; font-size: 0.92rem; }
+.generate-panel {
+  width: min(760px, calc(100% - 40px));
+  margin: 0 auto 64px;
+}
+.generated-figure { margin: 22px 0 0; }
+.generated-figure img { display: block; width: 100%; height: auto; }
+.generated-figure figcaption {
+  margin-top: 8px;
+  font-size: 0.85rem;
+  color: #5d6b62;
+}
 
 .topbar {
   position: sticky;

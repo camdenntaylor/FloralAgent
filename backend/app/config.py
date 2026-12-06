@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     openai_chat_model: str = "gpt-4o-mini"
     embedding_model: str = "gemini-embedding-2"
     image_model: str = "gemini-2.5-flash-image"
+    nano_banana_model: str = "gemini-nano-banana-2.1"
     openai_image_model: str = "gpt-image-1"
     embedding_dimensions: int = 1536
     resend_api_key: str = ""
