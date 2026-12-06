@@ -117,8 +117,8 @@ export function BriefPage({ token }: { token: string }) {
             <div className="source-grid">
               {brief.concepts.map((concept) => (
                 <figure key={concept.concept_id}>
-                  <img src={concept.display_url} alt="AI concept" />
-                  <figcaption>AI concept — inspiration requiring florist review</figcaption>
+                  <img src={concept.display_url ?? undefined} alt="Approved floral mockup" />
+                  <figcaption>AI-generated concept approved by the florist</figcaption>
                 </figure>
               ))}
             </div>

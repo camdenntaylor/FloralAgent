@@ -1,12 +1,12 @@
 # Floral Agent
 
 A wedding floral vision builder for a florist's website. Prospective clients explore
-the florist's portfolio, describe venue/colors/flowers/style, request a conceptual
-mockup, and prepare a florist-reviewed vision brief.
+the florist's portfolio, describe their floral preferences, and upload a venue photo
+for a mockup the florist can review and release.
 
 **Current state:** local Tier 1 + Tier 2 demo. With `APP_MODE=live`, the API uses
 Supabase (sessions, portfolio RAG, concepts, briefs) and Gemini (chat, embeddings,
-image concepts with placeholder fallback when image quota is exhausted). Demo mode
+venue mockup generation). Demo mode
 keeps scripted in-memory responses.
 
 ## Start here
@@ -30,7 +30,8 @@ SUPABASE_SERVICE_ROLE_KEY=<from npm run db:status>
 GEMINI_API_KEY=<your key>
 CHAT_MODEL=gemini-3.5-flash
 EMBEDDING_MODEL=gemini-embedding-2
-IMAGE_MODEL=gemini-2.5-flash-image
+IMAGE_MODEL=gemini-nano-banana-2.1
+FLORIST_REVIEW_KEY=<choose a secret for florist review>
 ```
 
 ### Import the portfolio for local live search
@@ -53,8 +54,8 @@ their metadata.
 Only rows marked `reviewed = TRUE` in the manifest are imported (see
 `scripts/README.md`). The demo manifest marks every row reviewed; in a real deployment
 the florist approves photos and captions first. On the Gemini free tier the embedding
-limit is 100 requests per minute, so a full import of about 160 photos can stop with a
-429 error. Wait a minute and rerun it; rows are matched by file hash and updated in place.
+limit can pause a full import. The importer waits and retries on a 429 and skips photos
+whose saved embeddings and metadata already match when you rerun it.
 
 ### Run the app
 
@@ -66,8 +67,15 @@ npm run dev
 ```
 
 Open [the app](http://127.0.0.1:5173) and [API docs](http://127.0.0.1:8000/docs).
-Vite proxies `/api` to the backend. After “Send vision brief,” open the share page at
-`/brief/{token}` and download the PDF from that page.
+Vite proxies `/api` to the backend. In live mode, upload a venue photo and select one to
+three portfolio references in the Studio, then generate a mockup. Florists go
+directly to [Florist review](http://127.0.0.1:5173/florist/review), sign in with the
+review key, and open a mockup from the pending queue. The Studio updates with the
+decision and shows the image after approval.
+
+Gemini image generation requires a project with image generation enabled. A Gemini
+key that works for chat and embeddings can still have zero image quota. If the
+app reports zero image quota, check the project and API key in Google AI Studio.
 
 ## Local database
 
@@ -87,9 +95,9 @@ Studio: [http://127.0.0.1:54323](http://127.0.0.1:54323)
 
 | Path | Purpose |
 | --- | --- |
-| `frontend/` | React, TypeScript, Vite, Tailwind; intake, chat, vision board, concepts, brief |
+| `frontend/` | React, TypeScript, Vite, Tailwind; intake, chat, vision board, mockups, florist review |
 | `backend/app/` | FastAPI, live Gemini agent, portfolio/mockups/briefs services |
-| `backend/tests/` | Demo-mode API checks |
+| `backend/tests/` | API, mockup review, agent, and retrieval checks |
 | `supabase/` | Local config, migrations, seed florist |
 | `scripts/` | Portfolio bootstrap + ingest |
 | `docs/BUILD_CHECKLIST.md` | Original sprint checklist |

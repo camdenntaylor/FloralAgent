@@ -1,18 +1,44 @@
 """Floral Agent API — demo (in-memory) and live (Supabase + Gemini) modes."""
 from __future__ import annotations
 
+from secrets import compare_digest
+from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import Response
 
 from app.agent.live_runner import run_turn
 from app.agent.runner import reply
 from app.config import settings
-from app.contracts import BriefDisplay, BriefRequest, Concept, ConceptRequest, Vision, VisionBrief
+from app.contracts import (
+    BriefDisplay,
+    BriefRequest,
+    Concept,
+    ConceptDecision,
+    ConceptRequest,
+    ConceptReview,
+    PendingMockupReview,
+    Vision,
+    VisionBrief,
+)
 from app.models import ChatRequest, Intake, Message, Session
-from app.services.briefs import create_brief, get_brief_display, get_brief_pdf
-from app.services.mockups import ConceptConflictError, ConceptValidationError, create_concept
+from app.services.briefs import create_brief, get_brief_display, get_brief_pdf, get_brief_row
+from app.services.concept_reviews import (
+    ReviewConflictError,
+    concept_display,
+    decide_review,
+    latest_concept,
+    pending_reviews_for_florist,
+    released_image,
+    review_for_florist,
+)
+from app.services.mockups import (
+    ConceptConflictError,
+    ConceptGenerationError,
+    ConceptValidationError,
+    create_concept,
+)
 from app.services.sessions import (
     append_message,
     create_live_session,
@@ -88,7 +114,7 @@ async def chat(session_id: UUID, request: ChatRequest):
 
 
 @app.post("/api/sessions/{session_id}/mockups", response_model=Concept)
-async def mockups(session_id: UUID, request: ConceptRequest):
+def mockups(session_id: UUID, request: ConceptRequest):
     if settings.app_mode != "live":
         raise HTTPException(400, "Concept generation requires APP_MODE=live")
     try:
@@ -96,11 +122,82 @@ async def mockups(session_id: UUID, request: ConceptRequest):
     except KeyError:
         raise HTTPException(404, "Session not found") from None
     try:
-        return await create_concept(settings.florist_id, session_id, request)
+        return create_concept(settings.florist_id, session_id, request)
     except ConceptValidationError as exc:
         raise HTTPException(400, str(exc)) from exc
     except ConceptConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
+    except ConceptGenerationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+
+
+def require_florist_review(authorization: Annotated[str, Header()] = "") -> None:
+    if settings.app_mode != "live" or not settings.florist_review_key:
+        raise HTTPException(503, "Florist review is unavailable.")
+    expected = f"Bearer {settings.florist_review_key}".encode()
+    if not compare_digest(authorization.encode(), expected):
+        raise HTTPException(401, "Enter the florist review key.")
+
+
+@app.get("/api/florist/mockups", response_model=list[PendingMockupReview],
+         dependencies=[Depends(require_florist_review)])
+def get_pending_mockup_reviews(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return pending_reviews_for_florist(settings.florist_id)
+
+
+@app.get("/api/florist/sessions/{session_id}/mockup", response_model=ConceptReview,
+         dependencies=[Depends(require_florist_review)])
+def get_mockup_for_review(session_id: UUID, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return review_for_florist(session_id, settings.florist_id)
+    except KeyError:
+        raise HTTPException(404, "No mockup is available for review.") from None
+
+
+@app.post("/api/florist/sessions/{session_id}/mockups/{concept_id}/decision",
+          response_model=Concept, dependencies=[Depends(require_florist_review)])
+def review_mockup(session_id: UUID, concept_id: UUID, decision: ConceptDecision):
+    try:
+        return decide_review(session_id, settings.florist_id, concept_id, decision)
+    except KeyError:
+        raise HTTPException(404, "No mockup is available for review.") from None
+    except ReviewConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/sessions/{session_id}/mockups/{concept_id}/image")
+def mockup_image(session_id: UUID, concept_id: UUID):
+    if settings.app_mode != "live":
+        raise HTTPException(404, "Mockup not found.")
+    try:
+        return Response(
+            released_image(session_id, concept_id), media_type="image/png",
+            headers={"Cache-Control": "no-store"},
+        )
+    except KeyError:
+        raise HTTPException(404, "Mockup not found.") from None
+    except ReviewConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/sessions/{session_id}/mockup", response_model=Concept)
+def mockup_status(session_id: UUID, response: Response):
+    row = latest_concept(session_id) if settings.app_mode == "live" else None
+    if row is None:
+        raise HTTPException(404, "Mockup not found.")
+    response.headers["Cache-Control"] = "no-store"
+    return concept_display(session_id, row)
+
+
+@app.get("/api/briefs/{share_token}/mockups/{concept_id}/image")
+def brief_mockup_image(share_token: str, concept_id: UUID):
+    try:
+        row = get_brief_row(share_token)
+    except KeyError:
+        raise HTTPException(404, "Brief not found.") from None
+    return mockup_image(UUID(row["session_id"]), concept_id)
 
 
 @app.post("/api/sessions/{session_id}/brief", response_model=VisionBrief)

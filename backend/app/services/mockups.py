@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import io
 import json
+import re
 from uuid import UUID, uuid4
 
+import httpx
 from google.genai import types
-from google.genai.errors import APIError, ClientError
-from openai import APIError as OpenAIAPIError
+from google.genai.errors import APIError
 from openai import OpenAIError
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.config import settings
 from app.contracts import Concept, ConceptRequest
@@ -20,11 +22,11 @@ from app.db import (
     PORTFOLIO_BUCKET,
     download_bytes,
     get_client,
-    signed_url,
     upload_bytes,
 )
 from app.gemini_client import get_genai
 from app.openai_client import get_openai, openai_enabled
+from app.services.concept_reviews import concept_display, logger
 from app.services.portfolio import get_portfolio_rows
 from app.services.sessions import seen_item_ids
 
@@ -35,6 +37,29 @@ class ConceptConflictError(Exception):
 
 class ConceptValidationError(Exception):
     pass
+
+
+class ConceptGenerationError(Exception):
+    pass
+
+
+def _venue_photo(encoded: str) -> bytes:
+    if len(encoded) > 11_184_812:
+        raise ConceptValidationError("Choose a venue photo under 8 MB.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+        if len(data) > 8 * 1024 * 1024:
+            raise ConceptValidationError("Choose a venue photo under 8 MB.")
+        with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP"]) as photo:
+            if photo.width * photo.height > 25_000_000:
+                raise ConceptValidationError("Choose a venue photo under 25 megapixels.")
+            photo = ImageOps.exif_transpose(photo).convert("RGB")
+            photo.thumbnail((1600, 1600))
+            output = io.BytesIO()
+            photo.save(output, format="JPEG", quality=90)
+            return output.getvalue()
+    except (binascii.Error, OSError, Image.DecompressionBombError, ValueError) as exc:
+        raise ConceptValidationError("Choose a valid JPEG, PNG, or WebP venue photo.") from exc
 
 
 def _placeholder_png(vision: ConceptRequest) -> bytes:
@@ -61,27 +86,17 @@ def _placeholder_png(vision: ConceptRequest) -> bytes:
 
 def _generate_with_openai(prompt: str, images: list[tuple[bytes, str]]) -> bytes | None:
     client = get_openai()
-    # Prefer edit against the first approved reference when the Images API supports it.
     if images:
-        data, mime = images[0]
-        suffix = ".png" if "png" in mime else ".jpg"
-        try:
-            result = client.images.edit(
-                model=settings.openai_image_model,
-                image=(io.BytesIO(data), f"reference{suffix}"),
-                prompt=prompt,
-                size="1024x1024",
-            )
-            b64 = result.data[0].b64_json if result.data else None
-            if b64:
-                return base64.b64decode(b64)
-        except (OpenAIError, OpenAIAPIError, OSError, ValueError) as exc:
-            print(f"[mockups] openai edit skipped: {exc}")
-    result = client.images.generate(
-        model=settings.openai_image_model,
-        prompt=prompt,
-        size="1024x1024",
-    )
+        extensions = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
+        result = client.images.edit(
+            model=settings.openai_image_model,
+            image=[(f"input-{i}.{extensions[mime]}", data, mime)
+                   for i, (data, mime) in enumerate(images)],
+            prompt=prompt,
+            size="auto",
+        )
+    else:
+        result = client.images.generate(model=settings.openai_image_model, prompt=prompt)
     b64 = result.data[0].b64_json if result.data else None
     return base64.b64decode(b64) if b64 else None
 
@@ -94,64 +109,101 @@ def _generate_with_gemini(prompt: str, images: list[tuple[bytes, str]]) -> bytes
     response = client.models.generate_content(
         model=settings.image_model,
         contents=[types.Content(role="user", parts=parts)],
-        config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
     )
     for candidate in response.candidates or []:
         for part in candidate.content.parts if candidate.content else []:
             inline = getattr(part, "inline_data", None)
-            if inline and inline.data:
+            if not part.thought and inline and inline.data:
                 return bytes(inline.data)
     return None
 
 
-def _generate_with_refs(prompt: str, images: list[tuple[bytes, str]]) -> tuple[bytes | None, str]:
+def _gemini_failure(exc: APIError) -> str:
+    if exc.code == 429:
+        message = exc.message or ""
+        if "free_tier" in message.lower() and re.search(r"\blimit:\s*0\b", message):
+            return (
+                "This Gemini project has no free-tier image generation quota. "
+                "The studio needs a Gemini API project with image generation enabled."
+            )
+        return "Gemini image generation is over its quota. Try again later."
+    if exc.code in (401, 403):
+        return "The studio's Gemini API key lacks access to image generation."
+    if exc.code == 404:
+        return "The configured Gemini image model is unavailable. Check IMAGE_MODEL in the backend."
+    if exc.code == 400:
+        return "Gemini rejected the image request. Check the image model and selected photos."
+    return "Gemini image generation is temporarily unavailable. Try again later."
+
+
+def _generate_with_refs(prompt: str, images: list[tuple[bytes, str]]) -> tuple[bytes, str]:
+    failure = "The studio has no image provider configured."
     if openai_enabled():
         try:
             image = _generate_with_openai(prompt, images)
             if image:
                 return image, settings.openai_image_model
-        except (OpenAIError, OpenAIAPIError, OSError, ValueError) as exc:
-            print(f"[mockups] openai image failed: {exc}")
+            failure = "OpenAI returned no image. Try another venue photo or reference."
+        except (OpenAIError, OSError, ValueError) as exc:
+            status = getattr(exc, "status_code", None)
+            logger.warning("mockup.provider_failed provider=openai status=%s", status)
+            failure = "OpenAI image generation failed. Check the studio's image model and API access."
     if settings.gemini_api_key:
         try:
             image = _generate_with_gemini(prompt, images)
             if image:
                 return image, settings.image_model
-        except (APIError, ClientError, OSError, RuntimeError, ValueError) as exc:
-            print(f"[mockups] gemini image failed: {exc}")
-    return None, settings.openai_image_model if openai_enabled() else settings.image_model
+            failure = "Gemini returned no image. Try another venue photo or reference."
+        except APIError as exc:
+            logger.warning(
+                "mockup.provider_failed provider=gemini model=%s status=%s",
+                settings.image_model, exc.code,
+            )
+            failure = _gemini_failure(exc)
+        except (httpx.RequestError, OSError) as exc:
+            logger.warning("mockup.provider_unreachable provider=gemini error=%s", type(exc).__name__)
+            failure = "The backend couldn't reach Gemini. Check the connection and try again."
+        except (RuntimeError, ValueError) as exc:
+            logger.warning("mockup.provider_failed provider=gemini error=%s", type(exc).__name__)
+            failure = "Gemini couldn't process the image request. Try another venue photo or reference."
+    raise ConceptGenerationError(failure)
 
 
-async def create_concept(
+def create_concept(
     florist_id: UUID, session_id: UUID, request: ConceptRequest,
 ) -> Concept:
     client = get_client()
-    existing = (
+    unique_refs = list(dict.fromkeys(request.reference_ids))
+    photo = (
+        _venue_photo(request.venue_photo_base64) if request.venue_photo_base64 is not None else None
+    )
+    venue_path = None
+    if photo is not None:
+        photo_digest = hashlib.sha256(photo).hexdigest()[:16]
+        venue_path = f"{session_id}/{request.request_id}-venue-{photo_digest}.jpg"
+    existing_query = (
         client.table("concepts")
         .select("*")
         .eq("session_id", str(session_id))
         .eq("request_id", str(request.request_id))
         .limit(1)
-        .execute()
     )
-    if existing.data:
-        row = existing.data[0]
-        same_vision = row.get("vision") == request.vision.model_dump()
-        same_refs = [str(x) for x in (row.get("reference_ids") or [])] == [
-            str(x) for x in request.reference_ids
-        ]
-        if not (same_vision and same_refs):
+    def existing_concept(row: dict) -> Concept:
+        if (
+            row["vision"] != request.vision.model_dump()
+            or row["reference_ids"] != [str(ref) for ref in unique_refs]
+            or row.get("venue_photo_path") != venue_path
+        ):
             raise ConceptConflictError(
-                "This request_id already exists with different vision or references."
+                "This request_id already exists with different vision, references, or venue photo."
             )
-        return Concept(
-            concept_id=UUID(str(row["id"])),
-            display_url=signed_url(CONCEPTS_BUCKET, row["object_path"]),
-            vision=request.vision,
-            reference_ids=request.reference_ids,
-        )
+        return concept_display(session_id, row)
 
-    unique_refs = list(dict.fromkeys(request.reference_ids))
+    existing = existing_query.execute()
+    if existing.data:
+        return existing_concept(existing.data[0])
+
     if not 1 <= len(unique_refs) <= 3:
         raise ConceptValidationError("Select between 1 and 3 reference photos.")
 
@@ -174,14 +226,18 @@ async def create_concept(
     )
     style = (florist.data[0].get("style_summary") if florist.data else "") or ""
 
-    ref_images: list[tuple[bytes, str]] = []
+    ref_images: list[tuple[bytes, str]] = [(photo, "image/jpeg")] if photo is not None else []
     captions: list[str] = []
-    for row in rows:
+    rows_by_id = {UUID(str(row["id"])): row for row in rows}
+    for item_id in unique_refs:
+        row = rows_by_id[item_id]
         path = row.get("object_path") or row.get("image_url")
         data = download_bytes(PORTFOLIO_BUCKET, path)
         mime = "image/jpeg"
         if str(path).lower().endswith(".png"):
             mime = "image/png"
+        elif str(path).lower().endswith(".webp"):
+            mime = "image/webp"
         ref_images.append((data, mime))
         captions.append(row.get("ai_description") or "")
 
@@ -193,18 +249,38 @@ async def create_concept(
         f"Reference captions: {json.dumps(captions)}. "
         "Label visually as a conceptual mockup."
     )
+    if photo is not None:
+        prompt = (
+            "Edit the first image, which is the client's actual venue. Preserve its architecture, "
+            "layout, lighting, and camera angle. Place the requested flowers at realistic scale "
+            "and use the remaining images only as floral style references. " + prompt
+        )
 
-    image_bytes, model_used = _generate_with_refs(prompt, ref_images)
-    if image_bytes is None:
+    try:
+        image_bytes, model_used = _generate_with_refs(prompt, ref_images)
+    except ConceptGenerationError:
+        if photo is not None:
+            raise
         image_bytes = _placeholder_png(request)
+        model_used = settings.openai_image_model if openai_enabled() else settings.image_model
         model_used = f"{model_used}+placeholder"
+    else:
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                output = io.BytesIO()
+                image.save(output, format="PNG")
+                image_bytes = output.getvalue()
+        except OSError as exc:
+            raise ConceptGenerationError("The image model returned an invalid image. Try again.") from exc
 
     concept_id = uuid4()
     digest = hashlib.sha256(image_bytes).hexdigest()[:16]
     object_path = f"{session_id}/{request.request_id}-{digest}.png"
+    if photo is not None and venue_path is not None:
+        upload_bytes(CONCEPTS_BUCKET, venue_path, photo, "image/jpeg")
     upload_bytes(CONCEPTS_BUCKET, object_path, image_bytes, "image/png")
 
-    client.table("concepts").insert(
+    result = client.table("concepts").upsert(
         {
             "id": str(concept_id),
             "session_id": str(session_id),
@@ -213,12 +289,12 @@ async def create_concept(
             "reference_ids": [str(x) for x in unique_refs],
             "object_path": object_path,
             "model": model_used,
-        }
+            "venue_photo_path": venue_path,
+        },
+        on_conflict="session_id,request_id",
+        ignore_duplicates=True,
     ).execute()
-
-    return Concept(
-        concept_id=concept_id,
-        display_url=signed_url(CONCEPTS_BUCKET, object_path),
-        vision=request.vision,
-        reference_ids=unique_refs,
-    )
+    if not result.data:
+        return existing_concept(existing_query.execute().data[0])
+    logger.info("mockup.pending_review session=%s concept=%s", session_id, concept_id)
+    return concept_display(session_id, result.data[0])

@@ -9,15 +9,14 @@ from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
 
 from app.config import settings
-from app.contracts import BriefDisplay, BriefRequest, Concept, Vision, VisionBrief
+from app.contracts import BriefDisplay, BriefRequest, VisionBrief
 from app.db import (
     BRIEFS_BUCKET,
-    CONCEPTS_BUCKET,
     download_bytes,
     get_client,
-    signed_url,
     upload_bytes,
 )
+from app.services.concept_reviews import concept_display, latest_concept
 from app.services.portfolio import matches_for_ids
 from app.services.sessions import load_session
 
@@ -48,12 +47,6 @@ def _markdown(session_id: UUID) -> str:
     for message in session.messages[-8:]:
         prefix = "Client" if message.role == "user" else "Studio guide"
         lines.append(f"- **{prefix}:** {message.content[:400]}")
-    if session.concepts:
-        lines.extend(["", "## AI concepts (inspiration only — require florist review)"])
-        for concept in session.concepts:
-            lines.append(
-                f"- Concept `{concept.concept_id}` with {len(concept.reference_ids)} references"
-            )
     lines.extend(
         [
             "",
@@ -182,24 +175,11 @@ def get_brief_display(share_token: str) -> BriefDisplay:
     if not selected_ids:
         selected_ids = list(session.pinned_item_ids)
     references = matches_for_ids(selected_ids, settings.florist_id)
-    concepts: list[Concept] = []
-    concept_rows = (
-        get_client()
-        .table("concepts")
-        .select("*")
-        .eq("session_id", str(session_id))
-        .order("created_at")
-        .execute()
+    concept = latest_concept(session_id)
+    concepts = (
+        [concept_display(session_id, concept, share_token=share_token)]
+        if concept and concept["review_status"] == "approved" else []
     )
-    for concept in concept_rows.data or []:
-        concepts.append(
-            Concept(
-                concept_id=UUID(str(concept["id"])),
-                display_url=signed_url(CONCEPTS_BUCKET, concept["object_path"]),
-                vision=Vision.model_validate(concept.get("vision") or {}),
-                reference_ids=[UUID(str(x)) for x in (concept.get("reference_ids") or [])],
-            )
-        )
     wedding = session.intake.wedding_date.isoformat() if session.intake.wedding_date else None
     return BriefDisplay(
         share_token=share_token,
