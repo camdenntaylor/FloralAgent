@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     image_model: str = "gemini-2.5-flash-image"
     nano_banana_model: str = "gemini-nano-banana-2.1"
     openai_image_model: str = "gpt-image-1"
+    generate_image_daily_cap: int = 20  # demo /generate page: images per day, whole server
     embedding_dimensions: int = 1536
     resend_api_key: str = ""
     public_app_url: str = "http://127.0.0.1:5173"

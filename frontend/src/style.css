@@ -402,3 +402,21 @@ button:disabled { opacity: 0.55; cursor: wait; }
   .brand-lockup { margin-bottom: 12vh; }
   .panel { padding: 22px; }
 }
+
+.proposal-card {
+  border: 1px solid var(--leaf);
+  background: rgba(255, 255, 255, 0.7);
+  padding: 20px;
+  margin: 16px 0;
+}
+.proposal-card h3 {
+  font-family: var(--display);
+  font-weight: 400;
+  font-size: 1.3rem;
+  margin: 0 0 8px;
+}
+.proposal-vision {
+  margin: 8px 0 12px;
+  padding-left: 18px;
+  font-size: 0.92rem;
+}

@@ -20,12 +20,20 @@ from app.gemini_client import get_genai
 from app.models import Intake, Message
 from app.openai_client import get_openai, openai_enabled
 from app.services.portfolio import matches_for_ids, palette_from_text, search_portfolio
+from app.services.proposals import ProposalBlocked, create_proposal
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 3
 GEMINI_REQUEST_TIMEOUT_MS = 10_000
 GEMINI_TURN_TIMEOUT_SECONDS = 30
 CHAT_FALLBACKS = ("gemini-3.5-flash-lite", "gemini-3.8-flash")
+
+PROPOSE_DESCRIPTION = (
+    "Suggest generating one AI concept image. This only PROPOSES: nothing is generated until "
+    "the client approves a confirm card. Call it only when the client asked for a concept image "
+    "and the vision already has a palette and an arrangement. Pass 1 to 3 item_ids you already "
+    "got from search_portfolio. The current vision is used automatically."
+)
 
 OPENAI_TOOLS = [
     {
@@ -60,6 +68,25 @@ OPENAI_TOOLS = [
                     "arrangement": {"type": "string"},
                     "mood": {"type": "string"},
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_concept",
+            "description": PROPOSE_DESCRIPTION,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reference_item_ids": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "1 to 3 item_ids returned by search_portfolio.",
+                    },
+                    "rationale": {"type": "string"},
+                },
+                "required": ["reference_item_ids"],
             },
         },
     },
@@ -98,6 +125,22 @@ SEARCH_TOOL = types.Tool(
                     "arrangement": types.Schema(type=types.Type.STRING),
                     "mood": types.Schema(type=types.Type.STRING),
                 },
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="propose_concept",
+            description=PROPOSE_DESCRIPTION,
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "reference_item_ids": types.Schema(
+                        type=types.Type.ARRAY,
+                        items=types.Schema(type=types.Type.STRING),
+                        description="1 to 3 item_ids returned by search_portfolio.",
+                    ),
+                    "rationale": types.Schema(type=types.Type.STRING),
+                },
+                required=["reference_item_ids"],
             ),
         ),
     ]
@@ -182,6 +225,7 @@ def _run_tool(
     message: str,
     vision: Vision,
     retrieved_ids: list[UUID],
+    session_id: UUID | None = None,
 ) -> tuple[Any, Vision]:
     if name == "search_portfolio":
         query = str(args.get("query") or message)
@@ -201,7 +245,49 @@ def _run_tool(
     if name == "update_vision":
         vision = _merge_vision(vision, args)
         return {"ok": True, "vision": vision.model_dump()}, vision
+    if name == "propose_concept":
+        return _propose_concept(args, session_id, vision, retrieved_ids), vision
     return {"error": f"Unknown tool {name}"}, vision
+
+
+def _propose_concept(
+    args: dict[str, Any], session_id: UUID | None, vision: Vision, retrieved_ids: list[UUID]
+) -> dict[str, Any]:
+    """Save a pending proposal. The guardrails live in proposals.check_proposal, not here."""
+    if session_id is None:
+        return {"ok": False, "reason": "Concept images are not available in this chat."}
+    refs: list[UUID] = []
+    for raw in args.get("reference_item_ids") or []:
+        try:
+            refs.append(UUID(str(raw)))
+        except ValueError:
+            refs.append(UUID(int=0))  # never a real photo, so the seen-photo check rejects it
+    try:
+        proposal = create_proposal(
+            session_id,
+            vision,
+            refs,
+            str(args.get("rationale") or ""),
+            extra_seen_ids=set(retrieved_ids),
+        )
+    except ProposalBlocked as exc:
+        return {
+            "ok": False,
+            "reason": str(exc),
+            "codes": exc.reasons,
+            "note": "Explain this briefly to the client. Do not claim an image exists.",
+        }
+    except Exception as exc:  # noqa: BLE001 - a failed save must not break the chat turn
+        logger.warning("propose_concept failed: %s", type(exc).__name__)
+        return {"ok": False, "reason": "Could not save the proposal right now."}
+    return {
+        "ok": True,
+        "proposal_id": str(proposal.proposal_id),
+        "note": (
+            "A confirm card is now shown to the client. No image has been generated. "
+            "Tell them an image will only be made if they approve it."
+        ),
+    }
 
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
@@ -284,6 +370,7 @@ async def _run_turn_openai(
     prior_vision: Vision,
     message: str,
     system: str,
+    session_id: UUID | None = None,
 ) -> GroundedTurn:
     vision = prior_vision.model_copy(deep=True)
     retrieved_ids: list[UUID] = []
@@ -326,7 +413,7 @@ async def _run_turn_openai(
         for call in tool_calls:
             args = json.loads(call.function.arguments or "{}")
             result, vision = _run_tool(
-                call.function.name, args, florist_id, message, vision, retrieved_ids
+                call.function.name, args, florist_id, message, vision, retrieved_ids, session_id
             )
             messages.append(
                 {
@@ -344,6 +431,7 @@ async def _run_turn_gemini(
     prior_vision: Vision,
     message: str,
     system: str,
+    session_id: UUID | None = None,
 ) -> GroundedTurn:
     vision = prior_vision.model_copy(deep=True)
     retrieved_ids: list[UUID] = []
@@ -383,7 +471,7 @@ async def _run_turn_gemini(
         for call in function_calls:
             args = dict(call.args or {})
             result, vision = _run_tool(
-                call.name or "", args, florist_id, message, vision, retrieved_ids
+                call.name or "", args, florist_id, message, vision, retrieved_ids, session_id
             )
             tool_parts.append(
                 types.Part.from_function_response(
@@ -422,6 +510,7 @@ async def run_turn(
     prior_vision: Vision,
     message: str,
     intake: Intake | None = None,
+    session_id: UUID | None = None,
 ) -> GroundedTurn:
     florist = _load_florist(florist_id)
     system = (
@@ -435,7 +524,7 @@ async def run_turn(
     if openai_enabled():
         try:
             return await _run_turn_openai(
-                florist_id, history, prior_vision, message, system
+                florist_id, history, prior_vision, message, system, session_id
             )
         except Exception as exc:  # noqa: BLE001 — provider outages fall through
             logger.warning("OpenAI chat failed: %s", type(exc).__name__)
@@ -443,7 +532,7 @@ async def run_turn(
         try:
             async with asyncio.timeout(GEMINI_TURN_TIMEOUT_SECONDS):
                 return await _run_turn_gemini(
-                    florist_id, history, prior_vision, message, system
+                    florist_id, history, prior_vision, message, system, session_id
                 )
         except (APIError, httpx.RequestError, RuntimeError, TimeoutError) as exc:
             logger.warning("Gemini conversation fell back to portfolio search: %s", type(exc).__name__)

@@ -1,8 +1,11 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
+  approveProposal,
   createBrief,
   createMockup,
   createSession,
+  getSession,
+  rejectProposal,
   sendMessage,
   type PortfolioMatch,
   type Session,
@@ -91,6 +94,38 @@ export function Studio() {
     }
   }
 
+  const pendingProposal = session?.proposals?.find((item) => item.status === 'pending');
+
+  async function decideProposal(approve: boolean) {
+    if (!session || !pendingProposal) return;
+    setBusy(true);
+    setError('');
+    setConceptNote('');
+    try {
+      if (approve) {
+        const concept = await approveProposal(session.id, pendingProposal.proposal_id);
+        setConceptNote(
+          concept.placeholder
+            ? 'The image service was unavailable, so this is a placeholder, not a real concept. You can ask for another.'
+            : concept.label || 'AI concept — inspiration requiring florist review',
+        );
+      } else {
+        await rejectProposal(session.id, pendingProposal.proposal_id);
+      }
+      // Reload so the card disappears and the new concept appears; keeps unsaved board edits.
+      setSession(await getSession(session.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not record your decision.');
+      try {
+        setSession(await getSession(session.id));
+      } catch {
+        /* keep the current view */
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function toggleRef(id: string) {
     setSelectedRefs((current) => {
       if (current.includes(id)) return current.filter((item) => item !== id);
@@ -121,7 +156,11 @@ export function Studio() {
         request_id: crypto.randomUUID(),
       });
       setSession({ ...session, concepts: [...(session.concepts || []), concept], vision });
-      setConceptNote(concept.label || 'AI concept — inspiration requiring florist review');
+      setConceptNote(
+        concept.placeholder
+          ? 'The image service was unavailable, so this is a placeholder, not a real concept.'
+          : concept.label || 'AI concept — inspiration requiring florist review',
+      );
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Concept generation failed.');
     } finally {
@@ -253,6 +292,50 @@ export function Studio() {
                     </div>
                   ))}
                 </div>
+                {pendingProposal && (
+                  <div className="proposal-card" role="region" aria-label="Concept image approval">
+                    <span className="eyebrow">Needs your approval</span>
+                    <h3>Create an AI concept image?</h3>
+                    <p>
+                      {pendingProposal.rationale ||
+                        'The assistant suggests a concept image based on your vision board.'}
+                    </p>
+                    <ul className="proposal-vision">
+                      {pendingProposal.vision.venue && <li>Setting: {pendingProposal.vision.venue}</li>}
+                      <li>Palette: {pendingProposal.vision.palette.join(', ')}</li>
+                      {!!pendingProposal.vision.flowers.length && (
+                        <li>Flowers: {pendingProposal.vision.flowers.join(', ')}</li>
+                      )}
+                      <li>Arrangement: {pendingProposal.vision.arrangement}</li>
+                      {pendingProposal.vision.mood && <li>Mood: {pendingProposal.vision.mood}</li>}
+                    </ul>
+                    <div className="source-grid">
+                      {pendingProposal.references.map((source) => (
+                        <figure key={source.item_id}>
+                          <img src={source.display_url} alt={source.caption} />
+                          <figcaption>{source.caption}</figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                    <p className="fineprint">
+                      Nothing is generated until you approve. The result is inspiration for the florist
+                      to review, not an exact product promise.
+                    </p>
+                    <div className="actions">
+                      <button type="button" disabled={busy} onClick={() => decideProposal(true)}>
+                        {busy ? 'Working…' : 'Approve and generate'}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={busy}
+                        onClick={() => decideProposal(false)}
+                      >
+                        Not now
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <form onSubmit={submit} className="chat-form">
                   <label>
                     Your message
@@ -378,7 +461,11 @@ export function Studio() {
                       {session.concepts.map((concept) => (
                         <figure key={concept.concept_id}>
                           <img src={concept.display_url} alt="AI concept" />
-                          <figcaption>AI concept — inspiration requiring florist review</figcaption>
+                          <figcaption>
+                            {concept.placeholder
+                              ? 'Placeholder only: the image service was unavailable'
+                              : 'AI concept — inspiration requiring florist review'}
+                          </figcaption>
                         </figure>
                       ))}
                     </div>

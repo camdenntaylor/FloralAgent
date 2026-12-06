@@ -27,6 +27,17 @@ export interface Concept {
   vision: Vision;
   reference_ids: string[];
   label?: string;
+  placeholder?: boolean;
+}
+
+export interface ConceptProposal {
+  proposal_id: string;
+  status: 'pending' | 'approved' | 'rejected' | 'generated' | 'failed';
+  vision: Vision;
+  reference_ids: string[];
+  references: PortfolioMatch[];
+  rationale: string;
+  concept_id: string | null;
 }
 
 export interface Session {
@@ -36,6 +47,7 @@ export interface Session {
   messages: { role: 'user' | 'assistant'; content: string; sources?: PortfolioMatch[] }[];
   vision: Vision;
   concepts: Concept[];
+  proposals?: ConceptProposal[];
   pinned_item_ids: string[];
   brief_share_token?: string | null;
 }
@@ -76,7 +88,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       /* ignore */
     }
-    if (response.status === 404) throw new Error('Session expired. Reload to start a new vision.');
+    if (response.status === 404 && detail === 'Session not found') throw new Error('Session expired. Reload to start a new vision.');
     throw new Error(detail);
   }
   return response.json() as Promise<T>;
@@ -94,6 +106,14 @@ export const createMockup = (
   id: string,
   body: { vision: Vision; reference_ids: string[]; request_id: string },
 ) => request<Concept>(`/sessions/${id}/mockups`, { method: 'POST', body: JSON.stringify(body) });
+
+export const approveProposal = (sessionId: string, proposalId: string) =>
+  request<Concept>(`/sessions/${sessionId}/proposals/${proposalId}/approve`, { method: 'POST' });
+
+export const rejectProposal = (sessionId: string, proposalId: string) =>
+  request<ConceptProposal>(`/sessions/${sessionId}/proposals/${proposalId}/reject`, {
+    method: 'POST',
+  });
 
 export const createBrief = (
   id: string,

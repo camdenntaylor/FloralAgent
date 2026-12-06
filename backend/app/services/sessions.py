@@ -6,10 +6,55 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.config import settings
-from app.contracts import Concept, Vision
+from app.contracts import Concept, ConceptProposal, Vision
 from app.db import CONCEPTS_BUCKET, get_client, signed_url
 from app.models import Intake, Message, Session
 from app.services.portfolio import matches_for_ids
+
+# Cost guardrail: generated concept images allowed per session (agent proposals and the button).
+MAX_CONCEPTS_PER_SESSION = 3
+
+
+def count_concepts(session_id: UUID) -> int:
+    result = (
+        get_client()
+        .table("concepts")
+        .select("id", count="exact")
+        .eq("session_id", str(session_id))
+        .execute()
+    )
+    return int(result.count or 0)
+
+
+def log_guardrail_event(
+    session_id: UUID, event: str, reason: str = "", proposal_id: UUID | None = None
+) -> None:
+    """Append to the guardrail audit trail. Logging must never break the request."""
+    try:
+        get_client().table("guardrail_events").insert(
+            {
+                "session_id": str(session_id),
+                "proposal_id": str(proposal_id) if proposal_id else None,
+                "event": event,
+                "reason": reason,
+            }
+        ).execute()
+    except Exception as exc:  # noqa: BLE001 - audit logging is best effort
+        print(f"[guardrail-event-error] {event}: {exc}")
+
+
+def proposal_from_row(row: dict[str, Any]) -> ConceptProposal:
+    ref_ids = [UUID(str(x)) for x in (row.get("reference_ids") or [])]
+    concept_id = row.get("concept_id")
+    return ConceptProposal(
+        proposal_id=UUID(str(row["id"])),
+        status=row.get("status") or "pending",
+        vision=_parse_vision(row.get("vision")),
+        reference_ids=ref_ids,
+        references=matches_for_ids(ref_ids, settings.florist_id),
+        rationale=row.get("rationale") or "",
+        concept_id=UUID(str(concept_id)) if concept_id else None,
+    )
 
 
 def _vision_from_intake(intake: Intake) -> Vision:
@@ -109,8 +154,18 @@ def load_session(session_id: UUID) -> Session:
                 display_url=signed_url(CONCEPTS_BUCKET, concept["object_path"]),
                 vision=_parse_vision(concept.get("vision")),
                 reference_ids=[UUID(str(x)) for x in (concept.get("reference_ids") or [])],
+                placeholder=str(concept.get("model") or "").endswith("+placeholder"),
             )
         )
+
+    proposal_rows = (
+        client.table("concept_proposals")
+        .select("*")
+        .eq("session_id", str(session_id))
+        .order("created_at")
+        .execute()
+    )
+    proposals = [proposal_from_row(row) for row in proposal_rows.data or []]
 
     brief_token = None
     briefs = (
@@ -130,6 +185,7 @@ def load_session(session_id: UUID) -> Session:
         messages=messages,
         vision=vision,
         concepts=concepts,
+        proposals=proposals,
         pinned_item_ids=pinned,
         mode="live",
         brief_share_token=brief_token,

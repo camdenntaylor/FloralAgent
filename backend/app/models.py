@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.contracts import Concept, PortfolioMatch, Vision
+from app.contracts import Concept, ConceptProposal, PortfolioMatch, Vision
 
 
 class Intake(BaseModel):
@@ -28,6 +28,7 @@ class Session(BaseModel):
     messages: list[Message] = Field(default_factory=list)
     vision: Vision = Field(default_factory=Vision)
     concepts: list[Concept] = Field(default_factory=list)
+    proposals: list[ConceptProposal] = Field(default_factory=list)
     pinned_item_ids: list[UUID] = Field(default_factory=list)
     mode: Literal["demo", "live"] = "demo"
     brief_share_token: str | None = None

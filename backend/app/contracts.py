@@ -36,6 +36,19 @@ class Concept(BaseModel):
     vision: Vision
     reference_ids: list[UUID]
     label: str = "AI concept — inspiration requiring florist review"
+    placeholder: bool = False  # True when the image model failed and a stand-in was saved
+
+
+class ConceptProposal(BaseModel):
+    """An agent-suggested concept image that waits for a human decision. Never an image itself."""
+
+    proposal_id: UUID
+    status: str  # pending, approved, rejected, generated, failed
+    vision: Vision
+    reference_ids: list[UUID]
+    references: list[PortfolioMatch] = Field(default_factory=list)
+    rationale: str = ""
+    concept_id: UUID | None = None
 
 
 class BriefRequest(BaseModel):

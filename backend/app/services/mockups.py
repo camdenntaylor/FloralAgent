@@ -1,6 +1,7 @@
 """C. Generate from the confirmed client vision and the florist's actual images."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -26,7 +27,12 @@ from app.db import (
 from app.gemini_client import get_genai
 from app.openai_client import get_openai, openai_enabled
 from app.services.portfolio import get_portfolio_rows
-from app.services.sessions import seen_item_ids
+from app.services.sessions import (
+    MAX_CONCEPTS_PER_SESSION,
+    count_concepts,
+    log_guardrail_event,
+    seen_item_ids,
+)
 
 
 class ConceptConflictError(Exception):
@@ -149,6 +155,15 @@ async def create_concept(
             display_url=signed_url(CONCEPTS_BUCKET, row["object_path"]),
             vision=request.vision,
             reference_ids=request.reference_ids,
+            placeholder=str(row.get("model") or "").endswith("+placeholder"),
+        )
+
+    # Cost guardrail, enforced in code: a repeat of a finished request returns above;
+    # only brand-new generations count against the per-session cap.
+    if count_concepts(session_id) >= MAX_CONCEPTS_PER_SESSION:
+        log_guardrail_event(session_id, "concept_cap_blocked", "concept_cap_reached")
+        raise ConceptValidationError(
+            f"Concept limit reached ({MAX_CONCEPTS_PER_SESSION} per session)."
         )
 
     unique_refs = list(dict.fromkeys(request.reference_ids))
@@ -194,7 +209,9 @@ async def create_concept(
         "Label visually as a conceptual mockup."
     )
 
-    image_bytes, model_used = _generate_with_refs(prompt, ref_images)
+    # The image SDK calls block; keep them off the event loop so other requests keep flowing.
+    image_bytes, model_used = await asyncio.to_thread(_generate_with_refs, prompt, ref_images)
+    placeholder = image_bytes is None
     if image_bytes is None:
         image_bytes = _placeholder_png(request)
         model_used = f"{model_used}+placeholder"
@@ -221,4 +238,5 @@ async def create_concept(
         display_url=signed_url(CONCEPTS_BUCKET, object_path),
         vision=request.vision,
         reference_ids=unique_refs,
+        placeholder=placeholder,
     )

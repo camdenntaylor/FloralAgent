@@ -10,11 +10,25 @@ from pydantic import BaseModel, Field, field_validator
 from app.agent.live_runner import run_turn
 from app.agent.runner import reply
 from app.config import settings
-from app.contracts import BriefDisplay, BriefRequest, Concept, ConceptRequest, Vision, VisionBrief
+from app.contracts import (
+    BriefDisplay,
+    BriefRequest,
+    Concept,
+    ConceptProposal,
+    ConceptRequest,
+    Vision,
+    VisionBrief,
+)
 from app.models import ChatRequest, Intake, Message, Session
 from app.services.briefs import create_brief, get_brief_display, get_brief_pdf
-from app.services.image_gen import ImageGenError, as_data_url, generate_arrangement_image
+from app.services.image_gen import (
+    ImageCapReached,
+    ImageGenError,
+    as_data_url,
+    generate_arrangement_image,
+)
 from app.services.mockups import ConceptConflictError, ConceptValidationError, create_concept
+from app.services.proposals import ProposalError, approve_proposal, reject_proposal
 from app.services.sessions import (
     append_message,
     create_live_session,
@@ -52,6 +66,8 @@ def health():
 def generate_image(request: GenerateImageRequest):
     try:
         image_bytes, mime_type = generate_arrangement_image(request.prompt)
+    except ImageCapReached as exc:
+        raise HTTPException(429, str(exc)) from exc
     except ImageGenError as exc:
         raise HTTPException(400, str(exc)) from exc
     return GenerateImageResponse(mime_type=mime_type, data_url=as_data_url(image_bytes, mime_type))
@@ -97,7 +113,12 @@ async def chat(session_id: UUID, request: ChatRequest):
         append_message(session_id, "user", request.message)
         history = session.messages
         turn = await run_turn(
-            settings.florist_id, history, session.vision, request.message, session.intake
+            settings.florist_id,
+            history,
+            session.vision,
+            request.message,
+            session.intake,
+            session_id=session_id,
         )
         append_message(
             session_id,
@@ -129,6 +150,38 @@ async def mockups(session_id: UUID, request: ConceptRequest):
         raise HTTPException(400, str(exc)) from exc
     except ConceptConflictError as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+def _require_live_session(session_id: UUID) -> None:
+    if settings.app_mode != "live":
+        raise HTTPException(400, "Concept proposals require APP_MODE=live")
+    try:
+        load_session(session_id)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
+
+
+@app.post("/api/sessions/{session_id}/proposals/{proposal_id}/approve", response_model=Concept)
+async def approve_concept_proposal(session_id: UUID, proposal_id: UUID):
+    """The human approval gate: the only way an agent proposal turns into a generated image."""
+    _require_live_session(session_id)
+    try:
+        return await approve_proposal(session_id, proposal_id)
+    except ProposalError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except ConceptValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ConceptConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/sessions/{session_id}/proposals/{proposal_id}/reject", response_model=ConceptProposal)
+async def reject_concept_proposal(session_id: UUID, proposal_id: UUID):
+    _require_live_session(session_id)
+    try:
+        return reject_proposal(session_id, proposal_id)
+    except ProposalError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 @app.post("/api/sessions/{session_id}/brief", response_model=VisionBrief)
