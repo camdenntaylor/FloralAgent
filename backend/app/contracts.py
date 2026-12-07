@@ -1,4 +1,6 @@
 """Live contracts shared by portfolio, agent, concepts, and the API layer."""
+from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -24,19 +26,24 @@ class GroundedTurn(BaseModel):
     sources: list[PortfolioMatch]
 
 
+ConceptStatus = Literal["pending_review", "approved", "changes_requested"]
+
+
 class ConceptRequest(BaseModel):
     vision: Vision
     reference_ids: list[UUID] = Field(min_length=1, max_length=3)
     request_id: UUID
+    venue_photo_base64: str | None = None
 
 
 class Concept(BaseModel):
     concept_id: UUID
-    display_url: str
+    display_url: str | None = None
     vision: Vision
     reference_ids: list[UUID]
-    label: str = "AI concept — inspiration requiring florist review"
-    placeholder: bool = False  # True when the image model failed and a stand-in was saved
+    status: ConceptStatus
+    review_note: str = ""
+    placeholder: bool = False  # image model failed and a stand-in was saved
 
 
 class ConceptProposal(BaseModel):
@@ -55,6 +62,26 @@ class ApproveProposalRequest(BaseModel):
     """Optional body for approve: drop photos from the proposal (never add new ones)."""
 
     reference_ids: list[UUID] | None = None
+
+
+class ConceptReview(BaseModel):
+    concept: Concept
+    draft_url: str
+    venue_photo_url: str | None = None
+    references: list[PortfolioMatch]
+    placeholder: bool = False
+
+
+class PendingMockupReview(BaseModel):
+    session_id: UUID
+    client_name: str
+    venue: str
+    submitted_at: datetime
+
+
+class ConceptDecision(BaseModel):
+    decision: Literal["approved", "changes_requested"]
+    note: str = Field(default="", max_length=1000)
 
 
 class BriefRequest(BaseModel):

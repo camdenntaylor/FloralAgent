@@ -23,10 +23,11 @@ export interface PortfolioMatch {
 
 export interface Concept {
   concept_id: string;
-  display_url: string;
+  display_url: string | null;
   vision: Vision;
   reference_ids: string[];
-  label?: string;
+  status: 'pending_review' | 'approved' | 'changes_requested';
+  review_note: string;
   placeholder?: boolean;
 }
 
@@ -38,6 +39,21 @@ export interface ConceptProposal {
   references: PortfolioMatch[];
   rationale: string;
   concept_id: string | null;
+}
+
+export interface ConceptReview {
+  concept: Concept;
+  draft_url: string;
+  venue_photo_url: string | null;
+  references: PortfolioMatch[];
+  placeholder: boolean;
+}
+
+export interface PendingMockupReview {
+  session_id: string;
+  client_name: string;
+  venue: string;
+  submitted_at: string;
 }
 
 export interface Session {
@@ -77,8 +93,8 @@ export interface BriefDisplay {
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
     ...init,
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
   });
   if (!response.ok) {
     let detail = `Request failed (${response.status}).`;
@@ -104,7 +120,7 @@ export const sendMessage = (id: string, message: string) =>
 
 export const createMockup = (
   id: string,
-  body: { vision: Vision; reference_ids: string[]; request_id: string },
+  body: { vision: Vision; reference_ids: string[]; request_id: string; venue_photo_base64: string },
 ) => request<Concept>(`/sessions/${id}/mockups`, { method: 'POST', body: JSON.stringify(body) });
 
 export const approveProposal = (sessionId: string, proposalId: string, referenceIds?: string[]) =>
@@ -117,6 +133,30 @@ export const rejectProposal = (sessionId: string, proposalId: string) =>
   request<ConceptProposal>(`/sessions/${sessionId}/proposals/${proposalId}/reject`, {
     method: 'POST',
   });
+
+export const fetchMockupStatus = (id: string) =>
+  request<Concept>(`/sessions/${id}/mockup`, { cache: 'no-store' });
+
+export const fetchPendingMockupReviews = (key: string) =>
+  request<PendingMockupReview[]>('/florist/mockups', {
+    headers: { Authorization: `Bearer ${key}` },
+    cache: 'no-store',
+  });
+
+export const fetchConceptReview = (id: string, key: string) =>
+  request<ConceptReview>(`/florist/sessions/${id}/mockup`, {
+    headers: { Authorization: `Bearer ${key}` },
+    cache: 'no-store',
+  });
+
+export const reviewConcept = (
+  id: string, conceptId: string, key: string,
+  decision: 'approved' | 'changes_requested', note: string,
+) => request<Concept>(`/florist/sessions/${id}/mockups/${conceptId}/decision`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${key}` },
+  body: JSON.stringify({ decision, note }),
+});
 
 export const createBrief = (
   id: string,

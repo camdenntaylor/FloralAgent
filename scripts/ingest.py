@@ -7,8 +7,11 @@ import hashlib
 import json
 import mimetypes
 import sys
+import time
 from pathlib import Path
 from uuid import UUID
+
+from google.genai.errors import ClientError
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
@@ -47,6 +50,31 @@ def _read_rows(manifest: Path) -> list[dict]:
         if not reader.fieldnames or any(col not in reader.fieldnames for col in REQUIRED_COLUMNS):
             raise SystemExit(f"Manifest must include columns: {', '.join(REQUIRED_COLUMNS)}")
         return [dict(row) for row in reader]
+
+
+def _embed_with_retry(text: str, filename: str) -> list[float]:
+    for attempt in range(4):
+        try:
+            return embed_text(text)
+        except ClientError as exc:
+            if exc.code != 429:
+                raise
+            error = exc.details.get("error", exc.details)
+            retry = next(
+                (item["retryDelay"] for item in error.get("details", [])
+                 if item.get("@type") == "type.googleapis.com/google.rpc.RetryInfo"
+                 and "retryDelay" in item),
+                "60s",
+            )
+            delay = float(retry.removesuffix("s")) + 1
+            if attempt == 3 or delay > 61:
+                raise SystemExit(
+                    f"Gemini rate-limited {filename}. Rerun the import after the quota resets "
+                    "to resume from the saved photos."
+                ) from None
+            print(f"Gemini rate limit at {filename}. Retrying in {delay:.0f}s.", flush=True)
+            time.sleep(delay)
+    raise AssertionError("Embedding retries exhausted")
 
 
 def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
@@ -107,17 +135,9 @@ def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
 
     client = get_client()
     model_id = embedding_model_id()
+    skipped = 0
     for item in prepared:
-        caption = item["caption"]
-        tag_text = (
-            f"{caption}. Arrangement: {item['arrangement_type']}. "
-            f"Colors: {', '.join(item['colors'])}. Flowers: {', '.join(item['flowers'])}."
-        )
-        embedding = embed_text(tag_text)
         object_path = f"{florist_id}/{item['file_hash']}{item['path'].suffix.lower()}"
-        content_type = mimetypes.guess_type(item["path"].name)[0] or "image/jpeg"
-        upload_bytes(PORTFOLIO_BUCKET, object_path, item["path"].read_bytes(), content_type)
-
         payload = {
             "florist_id": str(florist_id),
             "image_url": object_path,
@@ -125,27 +145,40 @@ def ingest(manifest: Path, florist_id: UUID, apply: bool) -> None:
             "arrangement_type": item["arrangement_type"],
             "color_tags": item["colors"],
             "flower_tags": item["flowers"],
-            "ai_description": caption,
-            "embedding": embedding,
+            "ai_description": item["caption"],
             "file_hash": item["file_hash"],
             "embedding_model": model_id,
         }
         existing = (
             client.table("portfolio_items")
-            .select("id")
+            .select(f"id,embedding,{','.join(payload)}")
             .eq("florist_id", str(florist_id))
             .eq("file_hash", item["file_hash"])
             .limit(1)
             .execute()
         )
-        if existing.data:
+        saved = existing.data[0] if existing.data else None
+        if saved and saved.get("embedding") and all(saved[key] == value for key, value in payload.items()):
+            skipped += 1
+            continue
+
+        tag_text = (
+            f"{item['caption']}. Arrangement: {item['arrangement_type']}. "
+            f"Colors: {', '.join(item['colors'])}. Flowers: {', '.join(item['flowers'])}."
+        )
+        payload["embedding"] = _embed_with_retry(tag_text, item["filename"])
+        content_type = mimetypes.guess_type(item["path"].name)[0] or "image/jpeg"
+        upload_bytes(PORTFOLIO_BUCKET, object_path, item["path"].read_bytes(), content_type)
+        if saved:
             client.table("portfolio_items").update(payload).eq(
-                "id", existing.data[0]["id"]
+                "id", saved["id"]
             ).execute()
             print(f"updated {item['filename']}")
         else:
             client.table("portfolio_items").insert(payload).execute()
             print(f"inserted {item['filename']}")
+
+    print(f"Import complete. Skipped {skipped} already indexed photos.")
 
 
 if __name__ == "__main__":

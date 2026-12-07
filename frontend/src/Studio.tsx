@@ -1,9 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   approveProposal,
-  createBrief,
   createMockup,
   createSession,
+  fetchMockupStatus,
   getSession,
   rejectProposal,
   sendMessage,
@@ -25,6 +25,15 @@ function parseTagList(raw: string): string[] {
     .filter(Boolean);
 }
 
+function encodePhoto(photo: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',', 2)[1]);
+    reader.onerror = () => reject(new Error('Could not read the venue photo.'));
+    reader.readAsDataURL(photo);
+  });
+}
+
 export function Studio() {
   const [session, setSession] = useState<Session | null>(null);
   const [message, setMessage] = useState('');
@@ -35,11 +44,41 @@ export function Studio() {
   const [visionDraft, setVisionDraft] = useState<Vision>(emptyVision());
   const [paletteText, setPaletteText] = useState('');
   const [flowersText, setFlowersText] = useState('');
-  const [briefLink, setBriefLink] = useState('');
-  const [conceptNote, setConceptNote] = useState('');
   const [removedRefs, setRemovedRefs] = useState<Record<string, string[]>>({});
+  const [venuePhoto, setVenuePhoto] = useState<File | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [mockupError, setMockupError] = useState('');
   const messagesRef = useRef<HTMLDivElement>(null);
   const messages = session?.messages;
+  const concept = session?.concepts[0];
+  const sessionId = session?.id;
+  const conceptId = concept?.concept_id;
+  const reviewStatus = concept?.status;
+
+  // While a mockup waits for the florist, check for a decision every few seconds.
+  useEffect(() => {
+    if (!sessionId || reviewStatus !== 'pending_review') return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await fetchMockupStatus(sessionId);
+        if (cancelled) return;
+        setSession((current) =>
+          current?.id === sessionId &&
+          current.concepts[0]?.concept_id === conceptId &&
+          current.concepts[0]?.status === 'pending_review'
+            ? { ...current, concepts: [updated] }
+            : current,
+        );
+      } catch {
+        // Keep the current status and retry at the next interval.
+      }
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionId, conceptId, reviewStatus]);
 
   useLayoutEffect(() => {
     const log = messagesRef.current;
@@ -127,18 +166,12 @@ export function Studio() {
     if (!session || !pendingProposal) return;
     setBusy(true);
     setError('');
-    setConceptNote('');
     try {
       if (approve) {
-        const concept = await approveProposal(
+        await approveProposal(
           session.id,
           pendingProposal.proposal_id,
           keptReferences.map((source) => source.item_id),
-        );
-        setConceptNote(
-          concept.placeholder
-            ? 'The image service was unavailable, so this is a placeholder, not a real concept. You can ask for another.'
-            : concept.label || 'AI concept — inspiration requiring florist review',
         );
       } else {
         await rejectProposal(session.id, pendingProposal.proposal_id);
@@ -174,43 +207,24 @@ export function Studio() {
   }
 
   async function generateConcept() {
-    if (!session || selectedRefs.length < 1) return;
+    if (!session || !venuePhoto || selectedRefs.length < 1) return;
     setBusy(true);
-    setError('');
-    setConceptNote('');
+    setGenerating(true);
+    setMockupError('');
     try {
       const vision = visionForRequest();
       setVisionDraft(vision);
-      const concept = await createMockup(session.id, {
+      const created = await createMockup(session.id, {
         vision,
         reference_ids: selectedRefs,
         request_id: crypto.randomUUID(),
+        venue_photo_base64: await encodePhoto(venuePhoto),
       });
-      setSession({ ...session, concepts: [...(session.concepts || []), concept], vision });
-      setConceptNote(concept.label || 'AI concept — inspiration requiring florist review');
+      setSession({ ...session, concepts: [created], vision });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Concept generation failed.');
+      setMockupError(cause instanceof Error ? cause.message : 'Mockup generation failed.');
     } finally {
-      setBusy(false);
-    }
-  }
-
-  async function sendVisionBrief() {
-    if (!session) return;
-    setBusy(true);
-    setError('');
-    try {
-      setVisionDraft(visionForRequest());
-      const brief = await createBrief(session.id, {
-        client_name: session.intake.client_name,
-        client_email: session.intake.client_email,
-        approved: true,
-      });
-      setBriefLink(`/brief/${brief.share_token}`);
-      setSession({ ...session, brief_share_token: brief.share_token });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not create vision brief.');
-    } finally {
+      setGenerating(false);
       setBusy(false);
     }
   }
@@ -253,7 +267,7 @@ export function Studio() {
                     <input name="name" placeholder="Alex" maxLength={200} />
                   </label>
                   <label>
-                    Email for the brief
+                    Email
                     <input name="email" type="email" placeholder="you@example.com" maxLength={320} />
                   </label>
                   <label className="form-wide">
@@ -456,40 +470,71 @@ export function Studio() {
                   )}
 
                   {session.mode === 'live' && (
-                    <div className="actions">
-                      <button type="button" disabled={busy || selectedRefs.length < 1} onClick={generateConcept}>
-                        {busy ? 'Working…' : 'Generate my concept'}
-                      </button>
-                      <button type="button" className="secondary" disabled={busy} onClick={sendVisionBrief}>
-                        Send vision brief
-                      </button>
-                    </div>
-                  )}
-                  {conceptNote && <p className="fineprint">{conceptNote}</p>}
-                  {briefLink && (
-                    <p className="fineprint">
-                      Brief ready:{' '}
-                      <a href={briefLink} target="_blank" rel="noreferrer">
-                        Open share page
-                      </a>
-                    </p>
-                  )}
-
-                  {!!session.concepts?.length && (
                     <>
-                      <h3 className="subhead">AI concepts</h3>
-                      <div className="source-grid">
-                        {session.concepts.map((concept) => (
-                          <figure key={concept.concept_id}>
-                            <img src={concept.display_url} alt="AI concept" />
-                            <figcaption>
-                              {concept.placeholder
-                                ? 'Placeholder only: the image service was unavailable'
-                                : 'AI concept — inspiration requiring florist review'}
-                            </figcaption>
-                          </figure>
-                        ))}
+                      <h3 className="subhead">Venue mockup</h3>
+                      <label>
+                        Venue photo
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={busy}
+                          aria-describedby="venue-photo-help"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] ?? null;
+                            if (file && file.size > 8 * 1024 * 1024) {
+                              event.target.value = '';
+                              setVenuePhoto(null);
+                              setMockupError('Choose a venue photo under 8 MB.');
+                              return;
+                            }
+                            setVenuePhoto(file);
+                            setMockupError('');
+                          }}
+                        />
+                      </label>
+                      <p id="venue-photo-help" className="fineprint">
+                        Upload a JPEG, PNG, or WebP up to 8 MB and select 1–3 portfolio references.
+                      </p>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          disabled={busy || !venuePhoto || !selectedRefs.length}
+                          onClick={generateConcept}
+                        >
+                          {generating
+                            ? 'Generating mockup…'
+                            : concept
+                              ? 'Generate a new mockup'
+                              : 'Generate venue mockup'}
+                        </button>
                       </div>
+                      {mockupError && (
+                        <p className="error" role="alert">
+                          {mockupError}
+                        </p>
+                      )}
+                      {concept && (
+                        <div className="mockup-result">
+                          <p role="status">
+                            {concept.status === 'pending_review' && 'Waiting for florist review'}
+                            {concept.status === 'changes_requested' && 'Your florist requested changes'}
+                            {concept.status === 'approved' && 'Approved by your florist'}
+                          </p>
+                          {concept.placeholder && concept.status === 'pending_review' && (
+                            <p className="fineprint">
+                              The image service was unavailable, so this draft is only a placeholder and
+                              cannot be approved. Ask for another concept to try again.
+                            </p>
+                          )}
+                          {concept.review_note && <p>{concept.review_note}</p>}
+                          {concept.display_url && (
+                            <figure>
+                              <img src={concept.display_url} alt="Approved floral mockup in your venue" />
+                              <figcaption>AI-generated floral inspiration</figcaption>
+                            </figure>
+                          )}
+                        </div>
+                      )}
                     </>
                   )}
                 </>

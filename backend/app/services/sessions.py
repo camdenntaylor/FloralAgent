@@ -6,9 +6,10 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.config import settings
-from app.contracts import Concept, ConceptProposal, Vision
-from app.db import CONCEPTS_BUCKET, get_client, signed_url
+from app.contracts import ConceptProposal, Vision
+from app.db import get_client
 from app.models import Intake, Message, Session
+from app.services.concept_reviews import concept_display, latest_concept
 from app.services.portfolio import matches_for_ids
 
 # Cost guardrail: generated concept images allowed per session (agent proposals and the button).
@@ -139,24 +140,7 @@ def load_session(session_id: UUID) -> Session:
         sources = matches_for_ids(attached, settings.florist_id) if role == "assistant" else []
         messages.append(Message(role=role, content=msg.get("content") or "", sources=sources))
 
-    concepts: list[Concept] = []
-    concept_rows = (
-        client.table("concepts")
-        .select("*")
-        .eq("session_id", str(session_id))
-        .order("created_at")
-        .execute()
-    )
-    for concept in concept_rows.data or []:
-        concepts.append(
-            Concept(
-                concept_id=UUID(str(concept["id"])),
-                display_url=signed_url(CONCEPTS_BUCKET, concept["object_path"]),
-                vision=_parse_vision(concept.get("vision")),
-                reference_ids=[UUID(str(x)) for x in (concept.get("reference_ids") or [])],
-                placeholder=str(concept.get("model") or "").endswith("+placeholder"),
-            )
-        )
+    concept = latest_concept(session_id)
 
     proposal_rows = (
         client.table("concept_proposals")
@@ -184,7 +168,7 @@ def load_session(session_id: UUID) -> Session:
         intake=intake,
         messages=messages,
         vision=vision,
-        concepts=concepts,
+        concepts=[concept_display(session_id, concept)] if concept else [],
         proposals=proposals,
         pinned_item_ids=pinned,
         mode="live",
