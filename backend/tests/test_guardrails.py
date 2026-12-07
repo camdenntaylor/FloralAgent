@@ -16,7 +16,7 @@ from app.contracts import Concept, ConceptProposal, Vision
 from app.main import app
 from app.services import image_gen, mockups, proposals
 from app.services.image_gen import ImageCapReached
-from app.services.mockups import ConceptValidationError
+from app.services.mockups import ConceptGenerationError, ConceptValidationError
 from app.services.proposals import (
     ProposalBlocked,
     ProposalNotFound,
@@ -155,7 +155,7 @@ class FakeProposalDb:
             rationale=row.get("rationale", ""),
         )
 
-    async def _create_concept(self, _florist_id, _session_id, request):
+    def _create_concept(self, _florist_id, _session_id, request):
         self.concept_calls.append(request.request_id)
         self.requested_refs.append(list(request.reference_ids))
         if self.fail_generation:
@@ -167,6 +167,7 @@ class FakeProposalDb:
                 display_url="http://x/c.png",
                 vision=request.vision,
                 reference_ids=request.reference_ids,
+                status="pending_review",
                 placeholder=self.placeholder,
             ),
         )
@@ -339,6 +340,19 @@ def test_failed_generation_marks_the_proposal_failed(db):
         _approve(pid)
 
 
+def test_image_service_outage_leaves_the_approval_retryable(db):
+    pid = db.make_pending()
+    db.fail_generation = ConceptGenerationError("Gemini unavailable")
+    with pytest.raises(ConceptGenerationError):
+        _approve(pid)
+    assert db.rows[pid]["status"] == "approved"
+    assert ("generation_failed", "retryable") in db.events
+    db.fail_generation = None
+    concept = _approve(pid)
+    assert db.rows[pid]["status"] == "generated"
+    assert db.rows[pid]["concept_id"] == str(concept.concept_id)
+
+
 def test_unknown_proposal_is_not_found(db):
     with pytest.raises(ProposalNotFound):
         _approve(uuid4())
@@ -378,7 +392,11 @@ def test_approve_route_status_codes(live_routes, monkeypatch, error, status):
 
 def test_approve_route_returns_the_concept(live_routes, monkeypatch):
     concept = Concept(
-        concept_id=uuid4(), display_url="http://x/c.png", vision=GOOD_VISION, reference_ids=[PHOTO_A]
+        concept_id=uuid4(),
+        display_url=None,
+        vision=GOOD_VISION,
+        reference_ids=[PHOTO_A],
+        status="pending_review",
     )
 
     async def ok(*_args):
@@ -387,7 +405,7 @@ def test_approve_route_returns_the_concept(live_routes, monkeypatch):
     monkeypatch.setattr("app.main.approve_proposal", ok)
     response = http.post(_approve_url(uuid4()))
     assert response.status_code == 200
-    assert response.json()["label"].startswith("AI concept")
+    assert response.json()["status"] == "pending_review"
 
 
 def test_approve_route_needs_live_mode(monkeypatch):
@@ -417,7 +435,7 @@ def test_mockups_button_is_capped_per_session(monkeypatch):
     )
     request = mockups.ConceptRequest(vision=GOOD_VISION, reference_ids=[PHOTO_A], request_id=uuid4())
     with pytest.raises(ConceptValidationError, match="Concept limit"):
-        asyncio.run(mockups.create_concept(settings.florist_id, SESSION, request))
+        mockups.create_concept(settings.florist_id, SESSION, request)
     assert events == ["concept_cap_blocked"]
 
 
@@ -559,7 +577,11 @@ def test_approve_route_passes_the_photo_list_through(live_routes, monkeypatch):
     async def capture(_sid, _pid, reference_ids=None):
         seen["refs"] = reference_ids
         return Concept(
-            concept_id=uuid4(), display_url="http://x/c.png", vision=GOOD_VISION, reference_ids=[PHOTO_A]
+            concept_id=uuid4(),
+            display_url=None,
+            vision=GOOD_VISION,
+            reference_ids=[PHOTO_A],
+            status="pending_review",
         )
 
     monkeypatch.setattr("app.main.approve_proposal", capture)

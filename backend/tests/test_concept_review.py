@@ -19,7 +19,7 @@ class MemoryTable:
         self.values = None
         self.new_row = None
 
-    def select(self, _fields):
+    def select(self, _fields, **_kwargs):
         return self
 
     def eq(self, field, value):
@@ -52,7 +52,7 @@ class MemoryTable:
         if self.values:
             for row in rows:
                 row.update(self.values)
-        return SimpleNamespace(data=rows)
+        return SimpleNamespace(data=rows, count=len(rows))
 
 
 def test_pending_reviews_require_a_florist_key_and_use_florist_scope(monkeypatch):
@@ -97,6 +97,8 @@ def test_venue_mockup_release_requires_current_florist_approval(monkeypatch):
         "session_messages": [],
         "florists": [{"id": str(settings.florist_id)}],
         "concepts": [],
+        "concept_proposals": [],
+        "guardrail_events": [],
     }
     db = SimpleNamespace(table=lambda name: MemoryTable(rows[name]))
     for service in (briefs, concept_reviews, mockups, sessions):

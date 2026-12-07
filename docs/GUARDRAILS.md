@@ -9,14 +9,16 @@ that action, where it lives in code, and the test that proves it.
 | Step | Who | What happens |
 | --- | --- | --- |
 | Propose | Agent (`propose_concept` tool) | Saves a `pending` row. Generates nothing. |
-| Approve or reject | The client, on a confirm card | Only `POST .../proposals/{id}/approve` reaches image generation. |
-| Review | The florist | Every concept is labeled "AI concept — inspiration requiring florist review" and rides inside the brief. |
+| Approve or reject | The client, on a confirm card | Only `POST .../proposals/{id}/approve` reaches image generation. This is gate one. |
+| Release | The florist, on `/florist/review` (needs `FLORIST_REVIEW_KEY`) | The new concept stays `pending_review`. The client only sees the image after the florist approves it. This is gate two. |
 
 The agent has no tool that generates an image. `test_agent_has_no_tool_that_generates_images`
 checks the tool list directly.
 
 Approval authority is the client for each generation (they pay the cost in time and quota), and
-the florist for what happens to the concept afterwards.
+the florist for whether the client ever sees it. The two gates are independent: a concept the client
+approved for generation is still withheld until the florist releases it, and a placeholder image
+(image service down) can never be released.
 
 ## Gates (all enforced in code, not in the prompt)
 
@@ -28,11 +30,13 @@ the florist for what happens to the concept afterwards.
 | The agent cannot qualify a proposal with a vision it filled in during the same message | `live_runner._run_tool` builds the proposal from the vision as of the start of the turn | `test_vision_invented_in_the_same_turn_does_not_qualify`, `test_vision_from_earlier_turns_qualifies` |
 | The client can drop photos from a proposal but never add them | `proposals._chosen_references` (400 `reference_not_in_proposal` or `no_references`) | `test_approve_can_narrow_the_photos`, `test_approve_cannot_add_a_photo`, `test_approve_cannot_remove_every_photo`, `test_photo_list_is_ignored_after_generation` |
 | Max 3 concept images per session | `check_proposal`, re-checked at approval, and inside `mockups.create_concept` (so the manual button is capped too) | `test_session_concept_cap_is_enforced`, `test_cap_is_rechecked_at_approval_time`, `test_mockups_button_is_capped_per_session` |
-| One pending proposal at a time | `check_proposal` plus a unique partial index in migration 0007 | `test_only_one_pending_proposal_at_a_time`, `test_agent_tool_blocks_a_second_pending_proposal` |
+| One pending proposal at a time | `check_proposal` plus a unique partial index in migration 0009 | `test_only_one_pending_proposal_at_a_time`, `test_agent_tool_blocks_a_second_pending_proposal` |
 | Nothing generated before approval | `create_proposal` never calls `create_concept` | `test_creating_a_proposal_saves_it_pending_and_generates_nothing` |
 | Rejected or failed proposals can never be approved | `approve_proposal` state check (409) | `test_rejected_proposal_can_never_be_approved`, `test_failed_generation_marks_the_proposal_failed` |
 | Double click or retry never makes a second image | Stored `request_id` plus idempotent `create_concept` | `test_approving_twice_returns_the_same_concept_and_logs_once` |
 | Demo `/generate` page capped per day, server-wide | `image_gen.reserve_daily_slot`, 429 | `test_daily_cap_blocks_after_the_limit`, `test_generate_route_returns_429_past_the_daily_cap` |
+| An image generated from the client's approval is not shown until the florist releases it | `concepts.review_status` (`pending_review`), `concept_reviews.concept_display` (no `display_url` until approved); migrations 0007 and 0008 | `backend/tests/test_concept_review.py` |
+| An image service outage leaves the approval retryable instead of burning the proposal | `approve_proposal` treats `ConceptGenerationError` as retryable (stays `approved`) | `test_image_service_outage_leaves_the_approval_retryable` |
 | Image service down is shown honestly, not hidden | `Concept.placeholder`, UI banner | `test_placeholder_result_is_flagged_for_the_ui` |
 
 Route status codes (400 blocked, 404 unknown, 409 wrong state) are covered by
@@ -76,7 +80,7 @@ of the defense.
 
 - The daily cap for `/generate` lives in server memory, so a restart resets it. Fine for a demo;
   a real deployment would store it in the database.
-- There is no login. Anyone holding a session id can approve its proposals.
+- There is no client login. Anyone holding a session id can approve its proposals. The florist review page uses a shared key from `.env`, not per-user accounts.
 - Caps are per session, so a determined person can start a new session. A per-day global cap on
   the main flow would close that gap.
 - Failed events log on a best-effort basis: if the audit insert itself fails, the action still

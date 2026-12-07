@@ -7,13 +7,18 @@ not a prompt instruction, so the model cannot talk its way around it.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID
 
 from app.config import settings
 from app.contracts import Concept, ConceptProposal, ConceptRequest, Vision
 from app.db import get_client
-from app.services.mockups import ConceptValidationError, create_concept
+from app.services.mockups import (
+    ConceptGenerationError,
+    ConceptValidationError,
+    create_concept,
+)
 from app.services.sessions import (
     MAX_CONCEPTS_PER_SESSION,
     count_concepts,
@@ -233,7 +238,13 @@ async def approve_proposal(
     # `generated` and `approved` fall through: create_concept is idempotent on request_id,
     # so a double click or a retry after a crash returns the same concept, never a second one.
     try:
-        concept = await create_concept(settings.florist_id, session_id, request)
+        # create_concept is synchronous (it calls the image model), so keep it off the event loop.
+        concept = await asyncio.to_thread(create_concept, settings.florist_id, session_id, request)
+    except ConceptGenerationError:
+        # The image service failed, not the proposal. Leave it `approved` so the client can retry
+        # the same approval without proposing again; the request_id keeps it to one concept.
+        log_guardrail_event(session_id, "generation_failed", "retryable", proposal_id)
+        raise
     except ConceptValidationError as exc:
         _set_status(proposal_id, "failed")
         log_guardrail_event(session_id, "generation_failed", str(exc)[:200], proposal_id)
