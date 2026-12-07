@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
-import { fetchBrief, type BriefDisplay } from './api';
+import { useEffect, useState } from "react";
+import { fetchBrief, type BriefDisplay } from "./api";
+import { BrandHeader } from "./BrandHeader";
 
 export function BriefPage({ token }: { token: string }) {
   const [brief, setBrief] = useState<BriefDisplay | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -12,7 +13,8 @@ export function BriefPage({ token }: { token: string }) {
         if (!cancelled) setBrief(data);
       })
       .catch((cause) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : 'Brief not found.');
+        if (!cancelled)
+          setError(cause instanceof Error ? cause.message : "Brief not found.");
       });
     return () => {
       cancelled = true;
@@ -21,75 +23,74 @@ export function BriefPage({ token }: { token: string }) {
 
   if (error) {
     return (
-      <div className="brief-page">
-        <div className="brief-body">
+      <>
+        <BrandHeader />
+        <main className="brief-body brief-status">
           <div className="brief-card">
-            <p className="error" role="alert">{error}</p>
+            <p className="error" role="alert">
+              {error}
+            </p>
             <a href="/">Return to Vision Studio</a>
           </div>
-        </div>
-      </div>
+        </main>
+      </>
     );
   }
 
   if (!brief) {
     return (
-      <div className="brief-page">
-        <div className="brief-body">
-          <div className="brief-card">Loading vision brief…</div>
-        </div>
-      </div>
+      <>
+        <BrandHeader />
+        <main className="brief-body brief-status">
+          <div className="brief-card" role="status">
+            Loading vision brief…
+          </div>
+        </main>
+      </>
     );
   }
 
   return (
-    <div className="brief-page">
-      <header className="brief-hero">
-        <div className="brief-hero-media" aria-hidden="true" />
-        <div className="brief-hero-inner">
-          <span className="eyebrow" style={{ color: 'rgba(244,247,242,0.85)' }}>Meadow &amp; Stem</span>
-          <h1>Vision brief for {brief.client_name || 'your celebration'}</h1>
-          <p style={{ color: 'rgba(244,247,242,0.8)', maxWidth: '36rem', lineHeight: 1.6 }}>
-            A shared floral direction for florist review — inspiration, not a product promise.
-          </p>
-        </div>
-      </header>
-
-      <div className="brief-body">
+    <>
+      <BrandHeader />
+      <main className="brief-body">
+        <header className="brief-hero">
+          <h1>Vision brief for {brief.client_name || "your celebration"}</h1>
+          <p>Floral inspiration for your florist to review.</p>
+        </header>
         <section className="brief-card">
-          <span className="eyebrow">The vision</span>
           <h2>Style snapshot</h2>
           <dl className="brief-meta">
             <div>
               <dt>Setting</dt>
-              <dd>{brief.vision.venue || '—'}</dd>
+              <dd>{brief.vision.venue || "—"}</dd>
             </div>
             <div>
               <dt>Mood</dt>
-              <dd>{brief.vision.mood || '—'}</dd>
+              <dd>{brief.vision.mood || "—"}</dd>
             </div>
             <div>
               <dt>Arrangement focus</dt>
-              <dd>{brief.vision.arrangement || '—'}</dd>
+              <dd>{brief.vision.arrangement || "—"}</dd>
             </div>
             <div>
               <dt>Wedding date</dt>
-              <dd>{brief.wedding_date || 'TBD'}</dd>
+              <dd>{brief.wedding_date || "TBD"}</dd>
             </div>
             <div>
-              <dt>Palette</dt>
-              <dd>{brief.vision.palette.join(', ') || '—'}</dd>
+              <dt>Color Palette</dt>
+              <dd>{brief.vision.palette.join(", ") || "—"}</dd>
             </div>
             <div>
               <dt>Flowers</dt>
-              <dd>{brief.vision.flowers.join(', ') || '—'}</dd>
+              <dd>{brief.vision.flowers.join(", ") || "—"}</dd>
             </div>
           </dl>
           <div className="brief-actions">
-            <a className="hero-cta" href={brief.pdf_path} download>
+            <a className="primary-link" href={brief.pdf_path} download>
               Download PDF
             </a>
-            <a className="secondary" href="/" style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>
+            <a className="secondary" href="/">
               Back to studio
             </a>
           </div>
@@ -97,8 +98,7 @@ export function BriefPage({ token }: { token: string }) {
 
         {!!brief.references.length && (
           <section className="brief-card">
-            <span className="eyebrow">Portfolio references</span>
-            <h2>Real studio work</h2>
+            <h2>Portfolio references</h2>
             <div className="source-grid">
               {brief.references.map((item) => (
                 <figure key={item.item_id}>
@@ -112,13 +112,17 @@ export function BriefPage({ token }: { token: string }) {
 
         {!!brief.concepts.length && (
           <section className="brief-card">
-            <span className="eyebrow">Concepts</span>
             <h2>AI inspiration</h2>
             <div className="source-grid">
               {brief.concepts.map((concept) => (
                 <figure key={concept.concept_id}>
-                  <img src={concept.display_url} alt="AI concept" />
-                  <figcaption>AI concept — inspiration requiring florist review</figcaption>
+                  <img
+                    src={concept.display_url ?? undefined}
+                    alt="Approved floral mockup"
+                  />
+                  <figcaption>
+                    AI-generated concept approved by the florist
+                  </figcaption>
                 </figure>
               ))}
             </div>
@@ -126,13 +130,11 @@ export function BriefPage({ token }: { token: string }) {
         )}
 
         <section className="brief-card">
-          <span className="eyebrow">Notes</span>
-          <div className="fineprint" style={{ whiteSpace: 'pre-wrap' }}>
-            {brief.summary_markdown}
-          </div>
+          <h2>Notes</h2>
+          <div className="brief-notes">{brief.summary_markdown}</div>
           <p className="fineprint">{brief.disclaimer}</p>
         </section>
-      </div>
-    </div>
+      </main>
+    </>
   );
 }

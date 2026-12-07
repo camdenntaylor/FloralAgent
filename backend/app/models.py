@@ -1,10 +1,10 @@
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.contracts import Concept, PortfolioMatch, Vision
+from app.contracts import Concept, ConceptProposal, PortfolioMatch, Vision
 
 
 class Intake(BaseModel):
@@ -28,6 +28,7 @@ class Session(BaseModel):
     messages: list[Message] = Field(default_factory=list)
     vision: Vision = Field(default_factory=Vision)
     concepts: list[Concept] = Field(default_factory=list)
+    proposals: list[ConceptProposal] = Field(default_factory=list)
     pinned_item_ids: list[UUID] = Field(default_factory=list)
     mode: Literal["demo", "live"] = "demo"
     brief_share_token: str | None = None
@@ -35,3 +36,15 @@ class Session(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+
+
+class VisionBoardUpdate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    venue: str = Field(min_length=1, max_length=200)
+    mood: str = Field(max_length=500)
+    arrangement: str = Field(max_length=500)
+    palette: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(max_length=30)
+    flowers: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(max_length=30)
+    wedding_date: date | None
+    budget_range: str = Field(max_length=100)

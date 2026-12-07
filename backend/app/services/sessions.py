@@ -6,10 +6,56 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from app.config import settings
-from app.contracts import Concept, Vision
-from app.db import CONCEPTS_BUCKET, get_client, signed_url
+from app.contracts import ConceptProposal, Vision
+from app.db import get_client
 from app.models import Intake, Message, Session
+from app.services.concept_reviews import concept_display, latest_concept
 from app.services.portfolio import matches_for_ids
+
+# Cost guardrail: generated concept images allowed per session (agent proposals and the button).
+MAX_CONCEPTS_PER_SESSION = 3
+
+
+def count_concepts(session_id: UUID) -> int:
+    result = (
+        get_client()
+        .table("concepts")
+        .select("id", count="exact")
+        .eq("session_id", str(session_id))
+        .execute()
+    )
+    return int(result.count or 0)
+
+
+def log_guardrail_event(
+    session_id: UUID, event: str, reason: str = "", proposal_id: UUID | None = None
+) -> None:
+    """Append to the guardrail audit trail. Logging must never break the request."""
+    try:
+        get_client().table("guardrail_events").insert(
+            {
+                "session_id": str(session_id),
+                "proposal_id": str(proposal_id) if proposal_id else None,
+                "event": event,
+                "reason": reason,
+            }
+        ).execute()
+    except Exception as exc:  # noqa: BLE001 - audit logging is best effort
+        print(f"[guardrail-event-error] {event}: {exc}")
+
+
+def proposal_from_row(row: dict[str, Any]) -> ConceptProposal:
+    ref_ids = [UUID(str(x)) for x in (row.get("reference_ids") or [])]
+    concept_id = row.get("concept_id")
+    return ConceptProposal(
+        proposal_id=UUID(str(row["id"])),
+        status=row.get("status") or "pending",
+        vision=_parse_vision(row.get("vision")),
+        reference_ids=ref_ids,
+        references=matches_for_ids(ref_ids, settings.florist_id),
+        rationale=row.get("rationale") or "",
+        concept_id=UUID(str(concept_id)) if concept_id else None,
+    )
 
 
 def _vision_from_intake(intake: Intake) -> Vision:
@@ -94,23 +140,16 @@ def load_session(session_id: UUID) -> Session:
         sources = matches_for_ids(attached, settings.florist_id) if role == "assistant" else []
         messages.append(Message(role=role, content=msg.get("content") or "", sources=sources))
 
-    concepts: list[Concept] = []
-    concept_rows = (
-        client.table("concepts")
+    concept = latest_concept(session_id)
+
+    proposal_rows = (
+        client.table("concept_proposals")
         .select("*")
         .eq("session_id", str(session_id))
         .order("created_at")
         .execute()
     )
-    for concept in concept_rows.data or []:
-        concepts.append(
-            Concept(
-                concept_id=UUID(str(concept["id"])),
-                display_url=signed_url(CONCEPTS_BUCKET, concept["object_path"]),
-                vision=_parse_vision(concept.get("vision")),
-                reference_ids=[UUID(str(x)) for x in (concept.get("reference_ids") or [])],
-            )
-        )
+    proposals = [proposal_from_row(row) for row in proposal_rows.data or []]
 
     brief_token = None
     briefs = (
@@ -129,7 +168,8 @@ def load_session(session_id: UUID) -> Session:
         intake=intake,
         messages=messages,
         vision=vision,
-        concepts=concepts,
+        concepts=[concept_display(session_id, concept)] if concept else [],
+        proposals=proposals,
         pinned_item_ids=pinned,
         mode="live",
         brief_share_token=brief_token,
@@ -152,7 +192,13 @@ def append_message(
     ).execute()
 
 
-def update_session_vision(session_id: UUID, vision: Vision, pinned_item_ids: list[UUID] | None = None) -> None:
+def update_session_vision(
+    session_id: UUID,
+    vision: Vision,
+    pinned_item_ids: list[UUID] | None = None,
+    *,
+    intake: Intake | None = None,
+) -> None:
     payload: dict[str, Any] = {
         "vision": vision.model_dump(),
         "palette": vision.palette,
@@ -161,6 +207,9 @@ def update_session_vision(session_id: UUID, vision: Vision, pinned_item_ids: lis
     }
     if pinned_item_ids is not None:
         payload["pinned_item_ids"] = [str(i) for i in pinned_item_ids]
+    if intake is not None:
+        payload["wedding_date"] = intake.wedding_date.isoformat() if intake.wedding_date else None
+        payload["budget_range"] = intake.budget_range
     get_client().table("vision_sessions").update(payload).eq("id", str(session_id)).execute()
 
 

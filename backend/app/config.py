@@ -22,13 +22,19 @@ class Settings(BaseSettings):
     chat_model: str = "gemini-3.5-flash"
     openai_chat_model: str = "gpt-4o-mini"
     embedding_model: str = "gemini-embedding-2"
-    image_model: str = "gemini-2.5-flash-image"
+    image_model: str = "gemini-nano-banana-2.1"
     nano_banana_model: str = "gemini-nano-banana-2.1"
     openai_image_model: str = "gpt-image-1"
+    generate_image_daily_cap: int = 20  # demo /generate page: images per day, whole server
     embedding_dimensions: int = 1536
     resend_api_key: str = ""
     public_app_url: str = "http://127.0.0.1:5173"
     florist_id: UUID = Field(default=DEMO_FLORIST_ID)
+    florist_review_key: str = ""
+    # Opt-in LangSmith tracing. Off unless the flag is true AND a key is set (see app/tracing.py).
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "floral-agent"
     signed_url_ttl_seconds: int = 3600
 
     @model_validator(mode="after")
