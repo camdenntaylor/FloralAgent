@@ -493,7 +493,7 @@ export function Studio() {
                         />
                       </label>
                       <p id="venue-photo-help" className="fineprint">
-                        Upload a JPEG, PNG, or WebP up to 8 MB and select 1–3 portfolio references.
+                        Upload a JPEG, PNG, or WebP up to 8 MB (AVIF and HEIC aren't supported) and select 1–3 portfolio references.
                       </p>
                       <div className="actions">
                         <button

@@ -245,6 +245,15 @@ def test_agent_tool_blocks_incomplete_vision(db):
     assert result["ok"] is False
     assert "incomplete_vision" in result["codes"]
     assert ("proposal_blocked", "incomplete_vision") in db.events
+    # The note the agent reads next to its reply must tell the client what to do next.
+    assert "go ahead" in result["note"]
+    assert "automatically" in result["note"]
+
+
+def test_other_blocks_keep_the_generic_note(monkeypatch):
+    FakeProposalDb(monkeypatch, pending=1)
+    result = _tool({"reference_item_ids": [str(PHOTO_A)]})
+    assert "go ahead" not in result["note"]
 
 
 def test_agent_tool_blocks_a_second_pending_proposal(monkeypatch):
@@ -601,3 +610,5 @@ def test_prompt_limits_what_the_agent_may_record_and_how_it_declines():
     assert "names what you cannot help with" in SYSTEM_PROMPT
     assert "never say you need their approval before you propose it" in SYSTEM_PROMPT
     assert "Only the vision from earlier messages counts" in SYSTEM_PROMPT
+    assert "go ahead" in SYSTEM_PROMPT
+    assert "Do not promise to set it up automatically" in SYSTEM_PROMPT

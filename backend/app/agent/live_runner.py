@@ -275,11 +275,18 @@ def _propose_concept(
             extra_seen_ids=set(retrieved_ids),
         )
     except ProposalBlocked as exc:
+        note = "Explain this briefly to the client. Do not claim an image exists."
+        if "incomplete_vision" in exc.reasons:
+            note = (
+                "Tell the client their choices are saved and to reply 'go ahead' so the approval "
+                "card can be shown. Nothing is generated until they approve it. Do not claim an "
+                "image exists, and do not say it will be set up automatically."
+            )
         return {
             "ok": False,
             "reason": str(exc),
             "codes": exc.reasons,
-            "note": "Explain this briefly to the client. Do not claim an image exists.",
+            "note": note,
         }
     except Exception as exc:  # noqa: BLE001 - a failed save must not break the chat turn
         logger.warning("propose_concept failed: %s", type(exc).__name__)

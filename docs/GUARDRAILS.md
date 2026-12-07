@@ -68,7 +68,8 @@ existed, not who supplied them, and one of the reference photos was a venue inte
 Fixes:
 - A proposal now uses the vision as it stood before the current message, so anything the agent
   fills in during the same turn cannot qualify (the client gets a block, then a proposal on the
-  next message).
+  next message). The agent now asks the client to reply "go ahead" instead of promising to
+  set it up on its own.
 - The system prompt now limits `update_vision` to what the client actually said or confirmed.
 - The confirm card lets the client remove individual reference photos before approving.
 

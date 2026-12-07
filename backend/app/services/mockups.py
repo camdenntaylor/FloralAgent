@@ -64,7 +64,10 @@ def _venue_photo(encoded: str) -> bytes:
             photo.save(output, format="JPEG", quality=90)
             return output.getvalue()
     except (binascii.Error, OSError, Image.DecompressionBombError, ValueError) as exc:
-        raise ConceptValidationError("Choose a valid JPEG, PNG, or WebP venue photo.") from exc
+        raise ConceptValidationError(
+            "That file isn't a supported image. Use a JPEG, PNG, or WebP photo. "
+            "AVIF and HEIC files, even if renamed .png, aren't supported."
+        ) from exc
 
 
 def _placeholder_png(vision: ConceptRequest) -> bytes:
