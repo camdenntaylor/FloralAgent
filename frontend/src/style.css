@@ -149,6 +149,12 @@ h3 { font-size: 1.5rem; }
 .form-wide { grid-column: 1 / -1; }
 .intake-form button { justify-self: start; }
 .vision-fields label:nth-child(n + 3) { grid-column: 1 / -1; }
+.submission-form { display: grid; gap: 12px; }
+.submission-form button { justify-self: start; }
+.submission-context { margin-top: 20px; }
+.vision-board-editor fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.submitted-note, .submitted-chat p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.submitted-chat { padding-inline-start: 1.5rem; }
 label {
   display: block;
   min-width: 0;
@@ -279,7 +285,6 @@ button:not(:disabled):hover, .primary-link:hover { background: var(--rose-hover)
   background: var(--white);
   overflow: hidden;
 }
-.source-grid figure.selected { outline: 2px solid var(--rose); }
 .source-grid img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; }
 .source-grid figcaption {
   flex: 1;
@@ -290,6 +295,10 @@ button:not(:disabled):hover, .primary-link:hover { background: var(--rose-hover)
   overflow-wrap: anywhere;
 }
 .source-grid .ghost { align-self: start; margin: 0 10px 10px; }
+.source-grid .reference-toggle[aria-pressed="true"] {
+  border-color: var(--rose);
+  background: var(--soft-rose);
+}
 
 .placeholder {
   padding: 12px;

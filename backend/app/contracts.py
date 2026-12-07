@@ -1,9 +1,9 @@
 """Live contracts shared by portfolio, agent, concepts, and the API layer."""
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, HttpUrl, field_validator, model_validator
 
 
 class Vision(BaseModel):
@@ -12,6 +12,7 @@ class Vision(BaseModel):
     flowers: list[str] = Field(default_factory=list)
     arrangement: str = ""
     mood: str = ""
+    needed_items: dict[str, int] = Field(default_factory=dict)
 
 
 class PortfolioMatch(BaseModel):
@@ -36,6 +37,72 @@ class ConceptRequest(BaseModel):
     venue_photo_base64: str | None = None
 
 
+class SubmissionContext(BaseModel):
+    pinterest_url: HttpUrl | None = None
+    additional_details: str = Field(default="", max_length=3000)
+
+    @field_validator("pinterest_url")
+    @classmethod
+    def check_pinterest_url(cls, url: HttpUrl | None) -> HttpUrl | None:
+        if url is None:
+            return None
+        host = url.host or ""
+        if (
+            url.scheme != "https" or url.username is not None or url.password is not None
+            or not (host in {"pinterest.com", "pin.it"} or host.endswith(".pinterest.com"))
+        ):
+            raise ValueError("Enter an HTTPS Pinterest link from pinterest.com or pin.it.")
+        return url
+
+
+class VisionSubmissionRequest(BaseModel):
+    request_id: UUID
+    reference_ids: list[UUID] = Field(min_length=1, max_length=3)
+    context: SubmissionContext = Field(default_factory=SubmissionContext)
+
+
+class PriceRange(BaseModel):
+    low: int = Field(ge=1, le=1_000_000_000)
+    high: int = Field(ge=1, le=1_000_000_000)
+
+    @model_validator(mode="after")
+    def ordered(self) -> "PriceRange":
+        if self.high < self.low:
+            raise ValueError("The high estimate must be at least the low estimate.")
+        return self
+
+
+class PriceLine(BaseModel):
+    label: str
+    quantity: int
+    low: int
+    high: int
+
+
+class PricingEstimate(BaseModel):
+    range: PriceRange | None = None
+    lines: list[PriceLine] = Field(default_factory=list)
+    unpriced: list[str] = Field(default_factory=list)
+    assumed_quantity: bool = False
+    source_url: str
+
+
+class SubmissionDetails(BaseModel):
+    wedding_date: date | None = None
+    budget_range: str = ""
+    needed_items: dict[str, int] = Field(default_factory=dict)
+
+
+class SubmittedChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class FloristSubmissionDetails(SubmissionDetails):
+    context: SubmissionContext = Field(default_factory=SubmissionContext)
+    chat_history: list[SubmittedChatMessage] = Field(default_factory=list)
+
+
 class Concept(BaseModel):
     concept_id: UUID
     display_url: str | None = None
@@ -44,6 +111,8 @@ class Concept(BaseModel):
     status: ConceptStatus
     review_note: str = ""
     placeholder: bool = False  # image model failed and a stand-in was saved
+    submitted_board: SubmissionDetails | None = None
+    price_range: PriceRange | None = None
 
 
 class ConceptProposal(BaseModel):
@@ -70,6 +139,8 @@ class ConceptReview(BaseModel):
     venue_photo_url: str | None = None
     references: list[PortfolioMatch]
     placeholder: bool = False
+    submitted_board: FloristSubmissionDetails | None = None
+    draft_estimate: PricingEstimate | None = None
 
 
 class PendingMockupReview(BaseModel):
@@ -82,6 +153,7 @@ class PendingMockupReview(BaseModel):
 class ConceptDecision(BaseModel):
     decision: Literal["approved", "changes_requested"]
     note: str = Field(default="", max_length=1000)
+    price_range: PriceRange | None = None
 
 
 class BriefRequest(BaseModel):

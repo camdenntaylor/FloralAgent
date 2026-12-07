@@ -13,6 +13,34 @@ export interface Vision {
   flowers: string[];
   arrangement: string;
   mood: string;
+  needed_items?: Record<string, number>;
+}
+
+export type VisionBoardUpdate = Pick<Vision, 'venue' | 'mood' | 'arrangement' | 'palette' | 'flowers'>
+  & Pick<Intake, 'wedding_date' | 'budget_range'>;
+
+export interface PriceRange {
+  low: number;
+  high: number;
+}
+
+export interface PricingEstimate {
+  range: PriceRange | null;
+  lines: { label: string; quantity: number; low: number; high: number }[];
+  unpriced: string[];
+  assumed_quantity: boolean;
+  source_url: string;
+}
+
+export interface SubmissionDetails {
+  wedding_date: string | null;
+  budget_range: string;
+  needed_items: Record<string, number>;
+}
+
+export interface SubmissionContext {
+  pinterest_url: string | null;
+  additional_details: string;
 }
 
 export interface PortfolioMatch {
@@ -29,6 +57,8 @@ export interface Concept {
   status: 'pending_review' | 'approved' | 'changes_requested';
   review_note: string;
   placeholder?: boolean;
+  submitted_board?: SubmissionDetails | null;
+  price_range?: PriceRange | null;
 }
 
 export interface ConceptProposal {
@@ -47,6 +77,11 @@ export interface ConceptReview {
   venue_photo_url: string | null;
   references: PortfolioMatch[];
   placeholder: boolean;
+  submitted_board?: (SubmissionDetails & {
+    context: SubmissionContext;
+    chat_history: { role: 'user' | 'assistant'; content: string }[];
+  }) | null;
+  draft_estimate?: PricingEstimate | null;
 }
 
 export interface PendingMockupReview {
@@ -101,6 +136,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const body = await response.json();
       if (typeof body?.detail === 'string') detail = body.detail;
+      else if (typeof body?.detail?.[0]?.msg === 'string') detail = body.detail[0].msg;
     } catch {
       /* ignore */
     }
@@ -115,23 +151,21 @@ export const createSession = (intake: Intake) =>
 
 export const getSession = (id: string) => request<Session>(`/sessions/${id}`);
 
+export const updateVisionBoard = (id: string, board: VisionBoardUpdate) =>
+  request<Session>(`/sessions/${id}/vision-board`, { method: 'PUT', body: JSON.stringify(board) });
+
 export const sendMessage = (id: string, message: string) =>
-  request<Session>(`/sessions/${id}/chat`, { method: 'POST', body: JSON.stringify({ message }) });
-
-export const createMockup = (
-  id: string,
-  body: { vision: Vision; reference_ids: string[]; request_id: string; venue_photo_base64: string },
-) => request<Concept>(`/sessions/${id}/mockups`, { method: 'POST', body: JSON.stringify(body) });
-
-export const approveProposal = (sessionId: string, proposalId: string, referenceIds?: string[]) =>
-  request<Concept>(`/sessions/${sessionId}/proposals/${proposalId}/approve`, {
+  request<Session>(`/sessions/${id}/chat`, {
     method: 'POST',
-    body: JSON.stringify(referenceIds ? { reference_ids: referenceIds } : {}),
+    body: JSON.stringify({ message }),
   });
 
-export const rejectProposal = (sessionId: string, proposalId: string) =>
-  request<ConceptProposal>(`/sessions/${sessionId}/proposals/${proposalId}/reject`, {
+export const submitVisionBoard = (
+  sessionId: string, requestId: string, referenceIds: string[], context: SubmissionContext,
+) =>
+  request<Concept>(`/sessions/${sessionId}/vision-submissions`, {
     method: 'POST',
+    body: JSON.stringify({ request_id: requestId, reference_ids: referenceIds, context }),
   });
 
 export const fetchMockupStatus = (id: string) =>
@@ -151,11 +185,11 @@ export const fetchConceptReview = (id: string, key: string) =>
 
 export const reviewConcept = (
   id: string, conceptId: string, key: string,
-  decision: 'approved' | 'changes_requested', note: string,
+  decision: 'approved' | 'changes_requested', note: string, priceRange?: PriceRange,
 ) => request<Concept>(`/florist/sessions/${id}/mockups/${conceptId}/decision`, {
   method: 'POST',
   headers: { Authorization: `Bearer ${key}` },
-  body: JSON.stringify({ decision, note }),
+  body: JSON.stringify({ decision, note, price_range: priceRange }),
 });
 
 export const createBrief = (

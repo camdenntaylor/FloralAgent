@@ -21,11 +21,14 @@ from app.contracts import (
     ConceptProposal,
     ConceptRequest,
     ConceptReview,
+    FloristSubmissionDetails,
     PendingMockupReview,
+    SubmittedChatMessage,
     Vision,
     VisionBrief,
+    VisionSubmissionRequest,
 )
-from app.models import ChatRequest, Intake, Message, Session
+from app.models import ChatRequest, Intake, Message, Session, VisionBoardUpdate
 from app.services.briefs import create_brief, get_brief_display, get_brief_pdf, get_brief_row
 from app.services.concept_reviews import (
     ReviewConflictError,
@@ -154,6 +157,66 @@ async def chat(session_id: UUID, request: ChatRequest):
     session.messages.append(Message(role="user", content=request.message))
     session.messages.append(Message(role="assistant", content=reply(session)))
     return session
+
+
+@app.put("/api/sessions/{session_id}/vision-board", response_model=Session)
+def update_vision_board(session_id: UUID, request: VisionBoardUpdate):
+    live = settings.app_mode == "live"
+    try:
+        session = load_session(session_id) if live else _demo_session_or_404(session_id)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
+
+    vision = session.vision.model_copy(update=request.model_dump(exclude={"wedding_date", "budget_range"}))
+    intake = session.intake.model_copy(update={
+        "venue_type": request.venue,
+        "wedding_date": request.wedding_date,
+        "budget_range": request.budget_range or "Not sure yet",
+    })
+    if live:
+        update_session_vision(session_id, vision, intake=intake)
+        return load_session(session_id)
+
+    session.vision = vision
+    session.intake = intake
+    return session
+
+
+@app.post("/api/sessions/{session_id}/vision-submissions", response_model=Concept, status_code=201)
+def submit_vision_board(session_id: UUID, request: VisionSubmissionRequest):
+    if settings.app_mode != "live":
+        raise HTTPException(400, "Vision board submissions require APP_MODE=live.")
+    try:
+        session = load_session(session_id)
+    except KeyError:
+        raise HTTPException(404, "Session not found") from None
+    if not session.vision.palette or not session.vision.arrangement.strip():
+        raise HTTPException(400, "Add a palette and an arrangement focus before submitting.")
+    details = FloristSubmissionDetails(
+        wedding_date=session.intake.wedding_date,
+        budget_range=session.intake.budget_range,
+        needed_items=session.vision.needed_items or session.intake.needed_items,
+        context=request.context,
+        chat_history=[
+            SubmittedChatMessage(role=message.role, content=message.content)
+            for message in session.messages
+        ],
+    )
+    try:
+        return create_concept(
+            settings.florist_id, session_id,
+            ConceptRequest(
+                request_id=request.request_id, reference_ids=request.reference_ids,
+                vision=session.vision,
+            ),
+            submission_details=details,
+        )
+    except ConceptValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except ConceptConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ConceptGenerationError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @app.post("/api/sessions/{session_id}/mockups", response_model=Concept)

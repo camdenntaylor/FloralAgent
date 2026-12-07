@@ -3,6 +3,7 @@ import {
   fetchConceptReview, fetchPendingMockupReviews, reviewConcept,
   type ConceptReview, type PendingMockupReview,
 } from './api';
+import { formatPriceRange, VisionDetails } from './VisionDetails';
 
 export function FloristReview() {
   const [key, setKey] = useState('');
@@ -10,8 +11,13 @@ export function FloristReview() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [review, setReview] = useState<ConceptReview | null>(null);
   const [note, setNote] = useState('');
+  const [lowPrice, setLowPrice] = useState('');
+  const [highPrice, setHighPrice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const priceRange = { low: Number(lowPrice), high: Number(highPrice) };
+  const validPriceRange = Number.isInteger(priceRange.low) && Number.isInteger(priceRange.high)
+    && priceRange.low >= 1 && priceRange.high >= priceRange.low && priceRange.high <= 1_000_000_000;
 
   async function loadQueue() {
     setSessionId(null);
@@ -50,6 +56,10 @@ export function FloristReview() {
       setSessionId(id);
       setReview(next);
       setNote(next.concept.review_note);
+      const pricing = next.concept.price_range ??
+        (next.draft_estimate?.unpriced.length ? null : next.draft_estimate?.range);
+      setLowPrice(pricing ? String(pricing.low) : '');
+      setHighPrice(pricing ? String(pricing.high) : '');
     } catch (cause) {
       setSessionId(null);
       setReview(null);
@@ -61,10 +71,15 @@ export function FloristReview() {
 
   async function decide(decision: 'approved' | 'changes_requested') {
     if (!review || !sessionId) return;
+    const approvingBoard = decision === 'approved' && Boolean(review.submitted_board);
+    if (approvingBoard && !validPriceRange) return;
     setBusy(true);
     setError('');
     try {
-      const concept = await reviewConcept(sessionId, review.concept.concept_id, key.trim(), decision, note);
+      const concept = await reviewConcept(
+        sessionId, review.concept.concept_id, key.trim(), decision, note,
+        approvingBoard ? priceRange : undefined,
+      );
       setReview({ ...review, concept });
       setQueue((current) => current?.filter((item) => item.session_id !== sessionId) ?? null);
     } catch (cause) {
@@ -75,6 +90,8 @@ export function FloristReview() {
   }
 
   const vision = review?.concept.vision;
+  const context = review?.submitted_board?.context;
+  const chatHistory = review?.submitted_board?.chat_history;
   return (
     <main className="brief-body florist-review">
       <section className="brief-card">
@@ -96,7 +113,7 @@ export function FloristReview() {
           <div className="actions">
             {review ? (
               <>
-                <button type="button" disabled={busy} onClick={loadQueue}>Back to pending mockups</button>
+                <button type="button" disabled={busy} onClick={loadQueue}>Back to review queue</button>
                 <button type="button" className="secondary" disabled={busy}
                   onClick={() => sessionId && openReview(sessionId)}>Reload mockup</button>
               </>
@@ -149,14 +166,17 @@ export function FloristReview() {
                 <figcaption>{review.placeholder ? 'Placeholder image' : 'Generated floral mockup'}</figcaption>
               </figure>
             </div>
-            <h2>Client preferences</h2>
-            <dl className="brief-meta">
-              <div><dt>Setting</dt><dd>{vision.venue || 'Unspecified'}</dd></div>
-              <div><dt>Mood</dt><dd>{vision.mood || 'Unspecified'}</dd></div>
-              <div><dt>Arrangement</dt><dd>{vision.arrangement || 'Unspecified'}</dd></div>
-              <div><dt>Palette</dt><dd>{vision.palette.join(', ') || 'Unspecified'}</dd></div>
-              <div><dt>Flowers</dt><dd>{vision.flowers.join(', ') || 'Unspecified'}</dd></div>
-            </dl>
+            <h2>Submitted vision board</h2>
+            <VisionDetails vision={vision} details={review.submitted_board} />
+            {context?.pinterest_url && (
+              <p><a href={context.pinterest_url} target="_blank" rel="noreferrer">Open client’s Pinterest board</a></p>
+            )}
+            {context?.additional_details && (
+              <>
+                <h3>Additional details from the client</h3>
+                <p className="submitted-note">{context.additional_details}</p>
+              </>
+            )}
             <h2>Selected portfolio references</h2>
             <div className="source-grid">
               {review.references.map((reference) => (
@@ -167,6 +187,63 @@ export function FloristReview() {
               ))}
             </div>
           </section>
+          {!!chatHistory?.length && (
+            <section className="brief-card">
+              <details>
+                <summary>Client chat history ({chatHistory.length} messages)</summary>
+                <ol className="submitted-chat">
+                  {chatHistory.map((message, index) => (
+                    <li key={index}>
+                      <strong>{message.role === 'user' ? 'Client' : 'Assistant'}</strong>
+                      <p>{message.content}</p>
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            </section>
+          )}
+          {review.draft_estimate && (
+            <section className="brief-card">
+              <h2>Ballpark pricing</h2>
+              <p className="fineprint">
+                The benchmark covers the floral pieces listed below. Delivery, setup, and tax are excluded.
+                Set a range you are comfortable sharing with the client.
+                {' '}<a href={review.draft_estimate.source_url} target="_blank" rel="noreferrer">Pricing benchmark</a>
+              </p>
+              {review.draft_estimate.assumed_quantity && (
+                <p className="fineprint">The benchmark assumes one piece because the client gave no quantities.</p>
+              )}
+              {review.draft_estimate.lines.length > 0 && (
+                <ul>
+                  {review.draft_estimate.lines.map((line, index) => (
+                    <li key={index}>{line.quantity} × {line.label} · {formatPriceRange(line)}</li>
+                  ))}
+                </ul>
+              )}
+              {review.draft_estimate.unpriced.length > 0 && (
+                <p>Include these unpriced items in your estimate before release. {review.draft_estimate.unpriced.join(', ')}.</p>
+              )}
+              {review.concept.status === 'pending_review' ? (
+                <div className="vision-fields">
+                  <label>
+                    Low estimate (USD)
+                    <input type="number" min="1" step="1" value={lowPrice} disabled={busy}
+                      onChange={(event) => setLowPrice(event.target.value)} />
+                  </label>
+                  <label>
+                    High estimate (USD)
+                    <input type="number" min="1" step="1" value={highPrice} disabled={busy}
+                      onChange={(event) => setHighPrice(event.target.value)} />
+                  </label>
+                  {!validPriceRange && (
+                    <p className="fineprint">Enter valid dollar amounts with the high estimate at or above the low estimate.</p>
+                  )}
+                </div>
+              ) : review.concept.price_range && (
+                <p><strong>Released estimate</strong> {formatPriceRange(review.concept.price_range)}</p>
+              )}
+            </section>
+          )}
           <section className="brief-card">
             <h2>Review decision</h2>
             {review.concept.status === 'pending_review' ? (
@@ -177,7 +254,9 @@ export function FloristReview() {
                     maxLength={1000} disabled={busy} />
                 </label>
                 <div className="actions">
-                  <button type="button" disabled={busy || review.placeholder} onClick={() => decide('approved')}>
+                  <button type="button"
+                    disabled={busy || review.placeholder || (Boolean(review.submitted_board) && !validPriceRange)}
+                    onClick={() => decide('approved')}>
                     Approve and release
                   </button>
                   <button type="button" className="secondary" disabled={busy}

@@ -203,77 +203,12 @@ def test_blocked_proposal_is_logged_and_never_saved(monkeypatch):
     assert db.events == [("proposal_blocked", "concept_cap_reached")]
 
 
-# --- the agent tool can only propose, and is blocked by code ---------------------------
-
-
-def _tool(args, session_id=SESSION, vision=GOOD_VISION, retrieved=None):
-    result, _ = live_runner._run_tool(
-        "propose_concept", args, uuid4(), "msg", vision, list(retrieved or []), session_id
-    )
-    return result
-
-
-def test_agent_tool_returns_a_proposal_and_says_nothing_was_generated(db):
-    result = _tool({"reference_item_ids": [str(PHOTO_A)], "rationale": "client wants a mockup"})
-    assert result["ok"] is True
-    assert "No image has been generated" in result["note"]
-    assert db.concept_calls == []
-
-
-def test_agent_tool_accepts_photos_found_earlier_in_the_same_turn(monkeypatch):
-    db = FakeProposalDb(monkeypatch, seen=set())
-    fresh = uuid4()
-    assert _tool({"reference_item_ids": [str(fresh)]}, retrieved=[fresh])["ok"] is True
-    assert db.rows
-
-
-def test_agent_tool_cannot_use_a_photo_the_client_never_saw(db):
-    result = _tool({"reference_item_ids": [str(uuid4())]})
-    assert result["ok"] is False
-    assert "unseen_reference" in result["codes"]
-    assert db.rows == {}
-
-
-def test_agent_tool_rejects_invented_ids(db):
-    result = _tool({"reference_item_ids": ["not-a-real-id"]})
-    assert result["ok"] is False
-    assert "unseen_reference" in result["codes"]
-
-
-def test_agent_tool_blocks_incomplete_vision(db):
-    result = _tool({"reference_item_ids": [str(PHOTO_A)]}, vision=Vision(venue="Barn"))
-    assert result["ok"] is False
-    assert "incomplete_vision" in result["codes"]
-    assert ("proposal_blocked", "incomplete_vision") in db.events
-    # The note the agent reads next to its reply must tell the client what to do next.
-    assert "go ahead" in result["note"]
-    assert "automatically" in result["note"]
-
-
-def test_other_blocks_keep_the_generic_note(monkeypatch):
-    FakeProposalDb(monkeypatch, pending=1)
-    result = _tool({"reference_item_ids": [str(PHOTO_A)]})
-    assert "go ahead" not in result["note"]
-
-
-def test_agent_tool_blocks_a_second_pending_proposal(monkeypatch):
-    db = FakeProposalDb(monkeypatch, pending=1)
-    result = _tool({"reference_item_ids": [str(PHOTO_A)]})
-    assert result["ok"] is False
-    assert result["codes"] == ["pending_exists"]
-    assert db.rows == {}
-
-
-def test_agent_tool_without_a_session_is_refused(db):
-    result = _tool({"reference_item_ids": [str(PHOTO_A)]}, session_id=None)
-    assert result["ok"] is False
-
-
-def test_agent_has_no_tool_that_generates_images():
-    names = {tool["function"]["name"] for tool in live_runner.OPENAI_TOOLS}
-    names |= {d.name for d in live_runner.SEARCH_TOOL.function_declarations}
-    assert "propose_concept" in names
-    assert not {n for n in names if "generate" in n or "create_concept" in n}
+def test_discovery_agent_has_only_portfolio_search_and_vision_update():
+    expected = {"search_portfolio", "update_vision"}
+    assert {tool["function"]["name"] for tool in live_runner.OPENAI_TOOLS} == expected
+    assert {d.name for d in live_runner.SEARCH_TOOL.function_declarations} == expected
+    result, _ = live_runner._run_tool("propose_concept", {}, uuid4(), "go ahead", GOOD_VISION, [])
+    assert result == {"error": "Unknown tool propose_concept"}
 
 
 # --- approval is the only door to an image ----------------------------------------------
@@ -489,48 +424,6 @@ def test_generate_route_returns_429_past_the_daily_cap(monkeypatch):
     assert "limit" in response.json()["detail"]
 
 
-def test_prompt_tells_the_agent_to_propose_only_on_request():
-    from app.agent.system_prompt import SYSTEM_PROMPT
-
-    assert "propose_concept" in SYSTEM_PROMPT
-    assert "Do NOT call it just because" in SYSTEM_PROMPT
-    assert "Never say an image exists" in SYSTEM_PROMPT
-
-
-# --- the agent cannot qualify a proposal with a vision it invented this turn -----------
-
-
-def test_vision_invented_in_the_same_turn_does_not_qualify(db):
-    empty_before = Vision(venue="Barn")
-    result, _ = live_runner._run_tool(
-        "propose_concept",
-        {"reference_item_ids": [str(PHOTO_A)]},
-        uuid4(),
-        "I don't care about colors, just make an image",
-        GOOD_VISION,  # what the agent filled in this turn
-        [],
-        SESSION,
-        empty_before,  # what the client actually had before this message
-    )
-    assert result["ok"] is False
-    assert "incomplete_vision" in result["codes"]
-    assert db.rows == {}
-
-
-def test_vision_from_earlier_turns_qualifies(db):
-    result, _ = live_runner._run_tool(
-        "propose_concept",
-        {"reference_item_ids": [str(PHOTO_A)]},
-        uuid4(),
-        "yes please",
-        GOOD_VISION,
-        [],
-        SESSION,
-        GOOD_VISION,
-    )
-    assert result["ok"] is True
-
-
 # --- the client can drop photos from a proposal, never add them -------------------------
 
 
@@ -603,12 +496,17 @@ def test_approve_route_passes_the_photo_list_through(live_routes, monkeypatch):
 # --- prompt wording ---------------------------------------------------------------------
 
 
-def test_prompt_limits_what_the_agent_may_record_and_how_it_declines():
+def test_discovery_prompt_encourages_examples_and_stays_out_of_submission():
     from app.agent.system_prompt import SYSTEM_PROMPT
 
-    assert "Never invent a palette, flowers, or" in SYSTEM_PROMPT
-    assert "names what you cannot help with" in SYSTEM_PROMPT
-    assert "never say you need their approval before you propose it" in SYSTEM_PROMPT
-    assert "Only the vision from earlier messages counts" in SYSTEM_PROMPT
-    assert "go ahead" in SYSTEM_PROMPT
-    assert "Do not promise to set it up automatically" in SYSTEM_PROMPT
+    assert "Search proactively" in SYSTEM_PROMPT
+    assert "Never offer to generate an image or start a submission" in SYSTEM_PROMPT
+    assert "Submit vision board to florist for review" in SYSTEM_PROMPT
+    assert "Never guess a" in SYSTEM_PROMPT
+
+
+def test_discovery_preserves_saved_quantities_until_they_are_changed():
+    original = Vision(needed_items={"centerpieces": 3})
+    assert live_runner._merge_vision(original, {"mood": "Airy"}).needed_items == {"centerpieces": 3}
+    update = {"needed_items": [{"name": "Centerpieces", "quantity": 6}]}
+    assert live_runner._merge_vision(original, update).needed_items == {"centerpieces": 6}

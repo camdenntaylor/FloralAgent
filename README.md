@@ -1,12 +1,12 @@
 # Floral Agent
 
 A wedding floral vision builder for a florist's website. Prospective clients explore
-the florist's portfolio, describe their floral preferences, and upload a venue photo
-for a mockup the florist can review and release.
+the florist's portfolio, describe their floral preferences, and request a concept
+image the florist can review and release.
 
 **Current state:** local Tier 1 + Tier 2 demo. With `APP_MODE=live`, the API uses
 Supabase (sessions, portfolio RAG, concepts, briefs) and Gemini (chat, embeddings,
-venue mockup generation). Demo mode
+floral concept generation). Demo mode
 keeps scripted in-memory responses.
 
 ## Start here
@@ -67,11 +67,12 @@ npm run dev
 ```
 
 Open [the app](http://127.0.0.1:5173) and [API docs](http://127.0.0.1:8000/docs).
-Vite proxies `/api` to the backend. In live mode, upload a venue photo and select one to
-three portfolio references in the Studio, then generate a mockup. Florists go
-directly to [Florist review](http://127.0.0.1:5173/florist/review), sign in with the
-review key, and open a mockup from the pending queue. The Studio updates with the
-decision and shows the image after approval.
+Vite proxies `/api` to the backend. In live mode, use chat to explore floral ideas,
+share your quantities, and choose portfolio references. Select **Submit vision board
+to florist for review** on the right to send the board and create a draft image.
+Florists sign in at [Florist review](http://127.0.0.1:5173/florist/review), open a
+draft, and check the pricing range before releasing it. After approval, the
+client sees the submitted vision, ballpark estimate, and image together.
 
 Gemini image generation requires a project with image generation enabled. A Gemini
 key that works for chat and embeddings can still have zero image quota. If the

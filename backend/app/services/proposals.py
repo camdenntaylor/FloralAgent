@@ -133,10 +133,9 @@ def create_proposal(
     vision: Vision,
     reference_ids: list[UUID],
     rationale: str,
-    extra_seen_ids: set[UUID] | None = None,
 ) -> ConceptProposal:
     """Save a pending proposal if every guardrail passes. Never generates an image."""
-    seen = seen_item_ids(session_id) | (extra_seen_ids or set())
+    seen = seen_item_ids(session_id)
     violations = check_proposal(
         vision, reference_ids, seen, count_concepts(session_id), _pending_count(session_id)
     )

@@ -50,6 +50,8 @@ def concept_display(session_id: UUID, row: dict, *, share_token: str | None = No
         status=status,
         review_note=row.get("review_note") or "",
         placeholder=str(row.get("model") or "").endswith("+placeholder"),
+        submitted_board=row.get("submission_details") if status == "approved" else None,
+        price_range=row.get("approved_price_range") if status == "approved" else None,
     )
 
 
@@ -75,6 +77,8 @@ def review_for_florist(session_id: UUID, florist_id: UUID) -> ConceptReview:
         venue_photo_url=signed_url(CONCEPTS_BUCKET, venue_path, expires_in=300) if venue_path else None,
         references=matches_for_ids(concept.reference_ids, florist_id),
         placeholder=row["model"].endswith("+placeholder"),
+        submitted_board=row.get("submission_details"),
+        draft_estimate=row.get("draft_estimate"),
     )
 
 
@@ -120,17 +124,28 @@ def decide_review(
     if row["id"] != str(concept_id):
         raise ReviewConflictError("A newer mockup is ready. Reload it before reviewing.")
     note = decision.note.strip()
+    updates = {
+        "review_status": decision.decision,
+        "review_note": note,
+        "reviewed_at": datetime.now(UTC).isoformat(),
+    }
     if decision.decision == "approved" and row["model"].endswith("+placeholder"):
         raise ReviewConflictError("Generate a new mockup before approving.")
-    if row["review_status"] == decision.decision and row["review_note"] == note:
+    requested_range = decision.price_range.model_dump() if decision.price_range else None
+    if (
+        row["review_status"] == decision.decision and row["review_note"] == note
+        and (requested_range is None or requested_range == row.get("approved_price_range"))
+    ):
         return concept_display(session_id, row)
+    if decision.decision == "approved" and row.get("submission_details") is not None:
+        draft = row.get("draft_estimate") or {}
+        price_range = requested_range or (draft.get("range") if not draft.get("unpriced") else None)
+        if price_range is None:
+            raise ReviewConflictError("Enter a ballpark price range before approving this vision board.")
+        updates["approved_price_range"] = price_range
     result = (
         get_client().table("concepts")
-        .update({
-            "review_status": decision.decision,
-            "review_note": note,
-            "reviewed_at": datetime.now(UTC).isoformat(),
-        })
+        .update(updates)
         .eq("id", str(concept_id))
         .eq("session_id", str(session_id))
         .eq("review_status", "pending_review")

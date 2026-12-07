@@ -18,6 +18,7 @@ class MemoryTable:
         self.filters = {}
         self.values = None
         self.new_row = None
+        self.not_null = set()
 
     def select(self, _fields, **_kwargs):
         return self
@@ -27,6 +28,15 @@ class MemoryTable:
         return self
 
     def order(self, *_args, **_kwargs):
+        return self
+
+    @property
+    def not_(self):
+        return self
+
+    def is_(self, field, value):
+        assert value == "null"
+        self.not_null.add(field)
         return self
 
     def limit(self, _count):
@@ -48,6 +58,7 @@ class MemoryTable:
         rows = [
             row for row in self.rows
             if all(row.get(field) == value for field, value in self.filters.items())
+            and all(row.get(field) is not None for field in self.not_null)
         ]
         if self.values:
             for row in rows:
@@ -194,3 +205,92 @@ def test_venue_mockup_release_requires_current_florist_approval(monkeypatch):
     )
     assert rejected.json()["review_note"] == "Make the flowers smaller."
     assert client.get(f"{session_path}/mockups/{latest_id}/image").status_code == 409
+
+    # The next submission uses the saved vision, pricing benchmark, and exact client selection.
+    rows["vision_sessions"][0].update({
+        "vision": {"needed_items": {"medium centerpieces": 6}},
+        "client_name": "Wedding client",
+    })
+    board_path = f"{session_path}/vision-board"
+    board_update = {
+        "venue": "Garden terrace",
+        "mood": "Airy",
+        "arrangement": "medium centerpieces",
+        "palette": ["pink"],
+        "flowers": ["garden rose"],
+        "wedding_date": "2027-06-18",
+        "budget_range": "$2,000–$3,000",
+    }
+    saved = client.put(board_path, json=board_update)
+    assert saved.status_code == 200
+    assert saved.json()["vision"] == {
+        **{key: board_update[key] for key in ("venue", "mood", "arrangement", "palette", "flowers")},
+        "needed_items": {"medium centerpieces": 6},
+    }
+    assert saved.json()["intake"]["wedding_date"] == "2027-06-18"
+    assert saved.json()["intake"]["budget_range"] == board_update["budget_range"]
+    assert saved.json()["intake"]["client_name"] == "Wedding client"
+    transcript = [
+        {"role": "user", "content": "Please keep the arrangements below guests' eye level."},
+        {"role": "assistant", "content": "I can show you some low centerpieces."},
+    ]
+    rows["session_messages"].extend({**entry, "session_id": session_id} for entry in transcript)
+    context = {
+        "pinterest_url": "https://www.pinterest.com/client/garden-wedding/",
+        "additional_details": "The venue has a strict two-hour setup window.",
+    }
+
+    def render_board(prompt, images):
+        assert "Garden terrace" in prompt
+        assert '"medium centerpieces": 6' in prompt
+        assert context["additional_details"] not in prompt
+        assert transcript[0]["content"] not in prompt
+        assert images == [(png, "image/png")]
+        return png, "test-image-model"
+
+    monkeypatch.setattr(mockups, "_generate_with_refs", render_board)
+    submission_path = f"{session_path}/vision-submissions"
+    submission_request = {
+        "request_id": str(uuid4()), "reference_ids": [str(ref_id)], "context": context,
+    }
+    unsafe_link = {**context, "pinterest_url": "https://pinterest.com.evil.example/board"}
+    assert client.post(
+        submission_path, json={**submission_request, "context": unsafe_link},
+    ).status_code == 422
+    submitted = client.post(submission_path, json=submission_request)
+    assert submitted.status_code == 201
+    assert submitted.json()["price_range"] is None
+    assert submitted.json()["submitted_board"] is None
+    assert submitted.json()["display_url"] is None
+    rows["session_messages"].append({
+        "session_id": session_id, "role": "user", "content": "Message sent after submission.",
+    })
+    assert client.post(submission_path, json=submission_request).json() == submitted.json()
+    assert client.post(
+        submission_path, json={**submission_request, "request_id": str(uuid4())},
+    ).status_code == 409
+    assert client.put(
+        board_path, json={**board_update, "wedding_date": None, "venue": "Ballroom", "budget_range": ""},
+    ).json()["intake"]["wedding_date"] is None
+
+    review = client.get(f"{review_path}/mockup", headers=headers).json()
+    assert review["draft_estimate"]["range"] == {"low": 1650, "high": 1650}
+    assert review["submitted_board"]["needed_items"] == {"medium centerpieces": 6}
+    assert review["submitted_board"]["context"] == context
+    assert review["submitted_board"]["chat_history"] == transcript
+    assert review["concept"]["vision"]["venue"] == "Garden terrace"
+    assert review["submitted_board"]["budget_range"] == board_update["budget_range"]
+    new_id = submitted.json()["concept_id"]
+    decision = client.post(
+        f"{review_path}/mockups/{new_id}/decision", headers=headers,
+        json={"decision": "approved", "price_range": {"low": 1800, "high": 2000}},
+    )
+    assert decision.status_code == 200
+    released = client.get(f"{session_path}/mockup").json()
+    assert released["price_range"] == {"low": 1800, "high": 2000}
+    assert released["submitted_board"]["wedding_date"] == "2027-06-18"
+    assert "context" not in released["submitted_board"]
+    assert "chat_history" not in released["submitted_board"]
+    released_brief_concept, = client.get(brief_path).json()["concepts"]
+    assert released_brief_concept["submitted_board"] == released["submitted_board"]
+    assert client.get(released["display_url"]).content == png

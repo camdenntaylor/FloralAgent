@@ -192,7 +192,13 @@ def append_message(
     ).execute()
 
 
-def update_session_vision(session_id: UUID, vision: Vision, pinned_item_ids: list[UUID] | None = None) -> None:
+def update_session_vision(
+    session_id: UUID,
+    vision: Vision,
+    pinned_item_ids: list[UUID] | None = None,
+    *,
+    intake: Intake | None = None,
+) -> None:
     payload: dict[str, Any] = {
         "vision": vision.model_dump(),
         "palette": vision.palette,
@@ -201,6 +207,9 @@ def update_session_vision(session_id: UUID, vision: Vision, pinned_item_ids: lis
     }
     if pinned_item_ids is not None:
         payload["pinned_item_ids"] = [str(i) for i in pinned_item_ids]
+    if intake is not None:
+        payload["wedding_date"] = intake.wedding_date.isoformat() if intake.wedding_date else None
+        payload["budget_range"] = intake.budget_range
     get_client().table("vision_sessions").update(payload).eq("id", str(session_id)).execute()
 
 

@@ -15,9 +15,10 @@ from google.genai import types
 from google.genai.errors import APIError
 from openai import OpenAIError
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+from postgrest.exceptions import APIError as PostgrestError
 
 from app.config import settings
-from app.contracts import Concept, ConceptRequest
+from app.contracts import Concept, ConceptRequest, FloristSubmissionDetails, Vision
 from app.db import (
     CONCEPTS_BUCKET,
     PORTFOLIO_BUCKET,
@@ -29,6 +30,7 @@ from app.gemini_client import get_genai
 from app.openai_client import get_openai, openai_enabled
 from app.services.concept_reviews import concept_display, logger
 from app.services.portfolio import get_portfolio_rows
+from app.services.pricing_tool import estimate_pricing
 from app.services.sessions import (
     MAX_CONCEPTS_PER_SESSION,
     count_concepts,
@@ -207,6 +209,7 @@ def _trace_created_concept(concept: Any) -> dict:
 )
 def create_concept(
     florist_id: UUID, session_id: UUID, request: ConceptRequest,
+    *, submission_details: FloristSubmissionDetails | None = None,
 ) -> Concept:
     client = get_client()
     unique_refs = list(dict.fromkeys(request.reference_ids))
@@ -224,20 +227,43 @@ def create_concept(
         .eq("request_id", str(request.request_id))
         .limit(1)
     )
+    submission_snapshot = (
+        submission_details.model_dump(mode="json", exclude={"chat_history"})
+        if submission_details is not None else None
+    )
+
     def existing_concept(row: dict) -> Concept:
+        saved_details = row.get("submission_details")
+        # Repeating a submission keeps the chat snapshot saved by the first successful request.
+        saved_snapshot = (
+            FloristSubmissionDetails.model_validate(saved_details).model_dump(
+                mode="json", exclude={"chat_history"},
+            )
+            if saved_details is not None else None
+        )
         if (
-            row["vision"] != request.vision.model_dump()
+            Vision.model_validate(row["vision"]) != request.vision
             or row["reference_ids"] != [str(ref) for ref in unique_refs]
             or row.get("venue_photo_path") != venue_path
+            or saved_snapshot != submission_snapshot
         ):
             raise ConceptConflictError(
-                "This request_id already exists with different vision, references, or venue photo."
+                "This request_id already exists with different vision, references, or submission details."
             )
         return concept_display(session_id, row)
 
     existing = existing_query.execute()
     if existing.data:
         return existing_concept(existing.data[0])
+
+    if submission_details:
+        pending = (
+            client.table("concepts").select("id")
+            .eq("session_id", str(session_id)).eq("review_status", "pending_review")
+            .not_.is_("submission_details", "null").limit(1).execute()
+        )
+        if pending.data:
+            raise ConceptConflictError("Your vision board is already waiting for florist review.")
 
     # Cost guardrail, enforced in code: a repeat of a finished request returns above;
     # only brand-new generations count against the per-session cap.
@@ -299,10 +325,11 @@ def create_concept(
             "and use the remaining images only as floral style references. " + prompt
         )
 
+    draft = estimate_pricing(request.vision, submission_details.needed_items) if submission_details else None
     try:
         image_bytes, model_used = _generate_with_refs(prompt, ref_images)
     except ConceptGenerationError:
-        if photo is not None:
+        if photo is not None or submission_details is not None:
             raise
         image_bytes = _placeholder_png(request)
         model_used = settings.openai_image_model if openai_enabled() else settings.image_model
@@ -323,21 +350,30 @@ def create_concept(
         upload_bytes(CONCEPTS_BUCKET, venue_path, photo, "image/jpeg")
     upload_bytes(CONCEPTS_BUCKET, object_path, image_bytes, "image/png")
 
-    result = client.table("concepts").upsert(
-        {
-            "id": str(concept_id),
-            "session_id": str(session_id),
-            "request_id": str(request.request_id),
-            "vision": request.vision.model_dump(),
-            "reference_ids": [str(x) for x in unique_refs],
-            "object_path": object_path,
-            "model": model_used,
-            "venue_photo_path": venue_path,
-        },
-        on_conflict="session_id,request_id",
-        ignore_duplicates=True,
-    ).execute()
+    payload = {
+        "id": str(concept_id),
+        "session_id": str(session_id),
+        "request_id": str(request.request_id),
+        "vision": request.vision.model_dump(),
+        "reference_ids": [str(x) for x in unique_refs],
+        "object_path": object_path,
+        "model": model_used,
+        "venue_photo_path": venue_path,
+    }
+    if submission_details and draft:
+        payload["submission_details"] = submission_details.model_dump(mode="json")
+        payload["draft_estimate"] = draft.model_dump(mode="json")
+    try:
+        result = client.table("concepts").upsert(
+            payload, on_conflict="session_id,request_id", ignore_duplicates=True,
+        ).execute()
+    except PostgrestError as exc:
+        if exc.code == "23505" and "concepts_one_pending_submission_idx" in exc.message:
+            raise ConceptConflictError("Your vision board is already waiting for florist review.") from exc
+        raise
     if not result.data:
         return existing_concept(existing_query.execute().data[0])
+    if submission_details:
+        log_guardrail_event(session_id, "vision_board_submitted", f"{len(unique_refs)} selected photos")
     logger.info("mockup.pending_review session=%s concept=%s", session_id, concept_id)
     return concept_display(session_id, result.data[0])
