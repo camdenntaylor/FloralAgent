@@ -226,6 +226,7 @@ def _run_tool(
     vision: Vision,
     retrieved_ids: list[UUID],
     session_id: UUID | None = None,
+    prior_vision: Vision | None = None,
 ) -> tuple[Any, Vision]:
     if name == "search_portfolio":
         query = str(args.get("query") or message)
@@ -246,7 +247,10 @@ def _run_tool(
         vision = _merge_vision(vision, args)
         return {"ok": True, "vision": vision.model_dump()}, vision
     if name == "propose_concept":
-        return _propose_concept(args, session_id, vision, retrieved_ids), vision
+        # A proposal may only use the vision the client had BEFORE this message. Anything the
+        # agent fills in during this same turn cannot qualify, so it cannot invent its own brief.
+        basis = prior_vision if prior_vision is not None else vision
+        return _propose_concept(args, session_id, basis, retrieved_ids), vision
     return {"error": f"Unknown tool {name}"}, vision
 
 
@@ -413,7 +417,14 @@ async def _run_turn_openai(
         for call in tool_calls:
             args = json.loads(call.function.arguments or "{}")
             result, vision = _run_tool(
-                call.function.name, args, florist_id, message, vision, retrieved_ids, session_id
+                call.function.name,
+                args,
+                florist_id,
+                message,
+                vision,
+                retrieved_ids,
+                session_id,
+                prior_vision,
             )
             messages.append(
                 {
@@ -471,7 +482,14 @@ async def _run_turn_gemini(
         for call in function_calls:
             args = dict(call.args or {})
             result, vision = _run_tool(
-                call.name or "", args, florist_id, message, vision, retrieved_ids, session_id
+                call.name or "",
+                args,
+                florist_id,
+                message,
+                vision,
+                retrieved_ids,
+                session_id,
+                prior_vision,
             )
             tool_parts.append(
                 types.Part.from_function_response(

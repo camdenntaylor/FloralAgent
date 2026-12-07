@@ -35,6 +35,7 @@ export function Studio() {
   const [flowersText, setFlowersText] = useState('');
   const [briefLink, setBriefLink] = useState('');
   const [conceptNote, setConceptNote] = useState('');
+  const [removedRefs, setRemovedRefs] = useState<Record<string, string[]>>({});
 
   const allSources = useMemo(() => {
     const map = new Map<string, PortfolioMatch>();
@@ -95,6 +96,18 @@ export function Studio() {
   }
 
   const pendingProposal = session?.proposals?.find((item) => item.status === 'pending');
+  const removedForPending = pendingProposal ? removedRefs[pendingProposal.proposal_id] || [] : [];
+  const keptReferences = (pendingProposal?.references || []).filter(
+    (source) => !removedForPending.includes(source.item_id),
+  );
+
+  function removeProposalRef(itemId: string) {
+    if (!pendingProposal || keptReferences.length <= 1) return;
+    setRemovedRefs((current) => ({
+      ...current,
+      [pendingProposal.proposal_id]: [...(current[pendingProposal.proposal_id] || []), itemId],
+    }));
+  }
 
   async function decideProposal(approve: boolean) {
     if (!session || !pendingProposal) return;
@@ -103,7 +116,11 @@ export function Studio() {
     setConceptNote('');
     try {
       if (approve) {
-        const concept = await approveProposal(session.id, pendingProposal.proposal_id);
+        const concept = await approveProposal(
+          session.id,
+          pendingProposal.proposal_id,
+          keptReferences.map((source) => source.item_id),
+        );
         setConceptNote(
           concept.placeholder
             ? 'The image service was unavailable, so this is a placeholder, not a real concept. You can ask for another.'
@@ -310,10 +327,18 @@ export function Studio() {
                       {pendingProposal.vision.mood && <li>Mood: {pendingProposal.vision.mood}</li>}
                     </ul>
                     <div className="source-grid">
-                      {pendingProposal.references.map((source) => (
+                      {keptReferences.map((source) => (
                         <figure key={source.item_id}>
                           <img src={source.display_url} alt={source.caption} />
                           <figcaption>{source.caption}</figcaption>
+                          <button
+                            type="button"
+                            className="ghost"
+                            disabled={busy || keptReferences.length <= 1}
+                            onClick={() => removeProposalRef(source.item_id)}
+                          >
+                            Remove photo
+                          </button>
                         </figure>
                       ))}
                     </div>

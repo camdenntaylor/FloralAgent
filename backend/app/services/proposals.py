@@ -172,29 +172,63 @@ def reject_proposal(session_id: UUID, proposal_id: UUID) -> ConceptProposal:
     return proposal_from_row({**row, "status": "rejected"})
 
 
-async def approve_proposal(session_id: UUID, proposal_id: UUID) -> Concept:
-    """The human gate. Generates exactly one image for an approved proposal, safe to retry."""
+def _chosen_references(
+    session_id: UUID,
+    proposal_id: UUID,
+    proposed: list[UUID],
+    chosen: list[UUID] | None,
+) -> list[UUID]:
+    """Let the client drop photos from a proposal, never add them. Returns the final list."""
+    if chosen is None:
+        return proposed
+    picked = list(dict.fromkeys(chosen))
+    if not picked:
+        log_guardrail_event(session_id, "approve_blocked", "no_references", proposal_id)
+        raise ProposalBlocked(["no_references"])
+    if not set(picked).issubset(set(proposed)):
+        log_guardrail_event(session_id, "approve_blocked", "reference_not_in_proposal", proposal_id)
+        raise ProposalBlocked(["reference_not_in_proposal"])
+    return [ref for ref in proposed if ref in set(picked)]
+
+
+async def approve_proposal(
+    session_id: UUID, proposal_id: UUID, reference_ids: list[UUID] | None = None
+) -> Concept:
+    """The human gate. Generates exactly one image for an approved proposal, safe to retry.
+
+    `reference_ids` may only narrow a pending proposal's photos; it is ignored afterwards so a
+    retry or double click cannot change what was already approved.
+    """
     row = _load_row(session_id, proposal_id)
     status = row["status"]
     if status in ("rejected", "failed"):
         log_guardrail_event(session_id, "approve_blocked", f"state_{status}", proposal_id)
         raise ProposalStateError(f"Proposal is already {status}; ask for a new one.")
 
-    request = ConceptRequest(
-        vision=Vision.model_validate(row["vision"]),
-        reference_ids=[UUID(str(x)) for x in row["reference_ids"]],
-        request_id=UUID(str(row["request_id"])),
-    )
+    refs = [UUID(str(x)) for x in row["reference_ids"]]
 
     if status == "pending":
         # Re-check at the moment of approval: the cap may have been used up since proposing.
         if count_concepts(session_id) >= MAX_CONCEPTS_PER_SESSION:
             log_guardrail_event(session_id, "approve_blocked", "concept_cap_reached", proposal_id)
             raise ProposalBlocked(["concept_cap_reached"])
+        kept = _chosen_references(session_id, proposal_id, refs, reference_ids)
+        if kept != refs:
+            _set_status(proposal_id, "pending", reference_ids=[str(x) for x in kept])
+            log_guardrail_event(
+                session_id, "proposal_refs_edited", f"{len(refs)} to {len(kept)}", proposal_id
+            )
+            refs = kept
         _set_status(
             proposal_id, "approved", decided_at=datetime.now(UTC).isoformat()
         )
         log_guardrail_event(session_id, "proposal_approved", "", proposal_id)
+
+    request = ConceptRequest(
+        vision=Vision.model_validate(row["vision"]),
+        reference_ids=refs,
+        request_id=UUID(str(row["request_id"])),
+    )
 
     # `generated` and `approved` fall through: create_concept is idempotent on request_id,
     # so a double click or a retry after a crash returns the same concept, never a second one.

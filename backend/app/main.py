@@ -11,6 +11,7 @@ from app.agent.live_runner import run_turn
 from app.agent.runner import reply
 from app.config import settings
 from app.contracts import (
+    ApproveProposalRequest,
     BriefDisplay,
     BriefRequest,
     Concept,
@@ -162,11 +163,15 @@ def _require_live_session(session_id: UUID) -> None:
 
 
 @app.post("/api/sessions/{session_id}/proposals/{proposal_id}/approve", response_model=Concept)
-async def approve_concept_proposal(session_id: UUID, proposal_id: UUID):
+async def approve_concept_proposal(
+    session_id: UUID, proposal_id: UUID, body: ApproveProposalRequest | None = None
+):
     """The human approval gate: the only way an agent proposal turns into a generated image."""
     _require_live_session(session_id)
     try:
-        return await approve_proposal(session_id, proposal_id)
+        return await approve_proposal(
+            session_id, proposal_id, body.reference_ids if body else None
+        )
     except ProposalError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
     except ConceptValidationError as exc:

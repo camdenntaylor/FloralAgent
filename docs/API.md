@@ -12,7 +12,7 @@ Live and demo modes share the same routes. `GET /api/health` reports `mode`.
 | GET /api/sessions/{id} | Owned session id | Conversation, sources with fresh signed URLs, vision, concepts, brief token |
 | POST /api/sessions/{id}/chat | `{"message":"..."}` | Session with appended messages; live mode attaches verified `sources` and updates `vision` |
 | POST /api/sessions/{id}/mockups | ConceptRequest (`vision`, `reference_ids` 1–3, `request_id`) | Concept with signed `display_url`. Live only. Idempotent on `request_id`; 409 on conflicting reuse. Max 3 concepts per session (400 past it) |
-| POST /api/sessions/{id}/proposals/{pid}/approve | — | Concept. The human approval gate for an agent-proposed image; idempotent. 400 guardrail block, 404 unknown, 409 already rejected/failed. Live only |
+| POST /api/sessions/{id}/proposals/{pid}/approve | optional `{reference_ids}` to drop photos from the proposal (cannot add; ignored after generation) | Concept. The human approval gate for an agent-proposed image; idempotent. 400 guardrail block, 404 unknown, 409 already rejected/failed. Live only |
 | POST /api/sessions/{id}/proposals/{pid}/reject | — | The proposal with `status: rejected`. Idempotent; 409 if already generated. Live only |
 | POST /api/sessions/{id}/brief | `{client_name?, client_email?, approved}` | VisionBrief with `share_token`, `share_url` (`/brief/{token}`), `pdf_path`. Live only |
 | GET /api/briefs/{share_token} | Share token | Display payload: vision, references, concepts, markdown, `pdf_path`, disclaimer |

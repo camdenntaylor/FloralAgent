@@ -51,6 +51,12 @@ class ConceptProposal(BaseModel):
     concept_id: UUID | None = None
 
 
+class ApproveProposalRequest(BaseModel):
+    """Optional body for approve: drop photos from the proposal (never add new ones)."""
+
+    reference_ids: list[UUID] | None = None
+
+
 class BriefRequest(BaseModel):
     client_name: str = ""
     client_email: str = ""

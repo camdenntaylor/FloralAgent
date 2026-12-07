@@ -107,8 +107,11 @@ export const createMockup = (
   body: { vision: Vision; reference_ids: string[]; request_id: string },
 ) => request<Concept>(`/sessions/${id}/mockups`, { method: 'POST', body: JSON.stringify(body) });
 
-export const approveProposal = (sessionId: string, proposalId: string) =>
-  request<Concept>(`/sessions/${sessionId}/proposals/${proposalId}/approve`, { method: 'POST' });
+export const approveProposal = (sessionId: string, proposalId: string, referenceIds?: string[]) =>
+  request<Concept>(`/sessions/${sessionId}/proposals/${proposalId}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(referenceIds ? { reference_ids: referenceIds } : {}),
+  });
 
 export const rejectProposal = (sessionId: string, proposalId: string) =>
   request<ConceptProposal>(`/sessions/${sessionId}/proposals/${proposalId}/reject`, {

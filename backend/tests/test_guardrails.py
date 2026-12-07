@@ -89,6 +89,7 @@ class FakeProposalDb:
         self.rows: dict[UUID, dict] = {}
         self.events: list[tuple[str, str]] = []
         self.concept_calls: list[UUID] = []  # request_ids passed to create_concept
+        self.requested_refs: list[list[UUID]] = []  # photos passed to create_concept
         self.concepts = concepts
         self.fail_generation: Exception | None = None
         self.placeholder = False
@@ -156,6 +157,7 @@ class FakeProposalDb:
 
     async def _create_concept(self, _florist_id, _session_id, request):
         self.concept_calls.append(request.request_id)
+        self.requested_refs.append(list(request.reference_ids))
         if self.fail_generation:
             raise self.fail_generation
         concept = self._concept_for.setdefault(
@@ -466,3 +468,114 @@ def test_prompt_tells_the_agent_to_propose_only_on_request():
     assert "propose_concept" in SYSTEM_PROMPT
     assert "Do NOT call it just because" in SYSTEM_PROMPT
     assert "Never say an image exists" in SYSTEM_PROMPT
+
+
+# --- the agent cannot qualify a proposal with a vision it invented this turn -----------
+
+
+def test_vision_invented_in_the_same_turn_does_not_qualify(db):
+    empty_before = Vision(venue="Barn")
+    result, _ = live_runner._run_tool(
+        "propose_concept",
+        {"reference_item_ids": [str(PHOTO_A)]},
+        uuid4(),
+        "I don't care about colors, just make an image",
+        GOOD_VISION,  # what the agent filled in this turn
+        [],
+        SESSION,
+        empty_before,  # what the client actually had before this message
+    )
+    assert result["ok"] is False
+    assert "incomplete_vision" in result["codes"]
+    assert db.rows == {}
+
+
+def test_vision_from_earlier_turns_qualifies(db):
+    result, _ = live_runner._run_tool(
+        "propose_concept",
+        {"reference_item_ids": [str(PHOTO_A)]},
+        uuid4(),
+        "yes please",
+        GOOD_VISION,
+        [],
+        SESSION,
+        GOOD_VISION,
+    )
+    assert result["ok"] is True
+
+
+# --- the client can drop photos from a proposal, never add them -------------------------
+
+
+def _pending_with_two_photos(db) -> UUID:
+    pid = proposals.create_proposal(SESSION, GOOD_VISION, [PHOTO_A, PHOTO_B], "x").proposal_id
+    db.events.clear()
+    return pid
+
+
+def test_approve_can_narrow_the_photos(db):
+    pid = _pending_with_two_photos(db)
+    asyncio.run(proposals.approve_proposal(SESSION, pid, [PHOTO_B]))
+    assert db.rows[pid]["reference_ids"] == [str(PHOTO_B)]
+    assert db.requested_refs == [[PHOTO_B]]
+    assert ("proposal_refs_edited", "2 to 1") in db.events
+
+
+def test_approve_with_all_photos_logs_no_edit(db):
+    pid = _pending_with_two_photos(db)
+    asyncio.run(proposals.approve_proposal(SESSION, pid, [PHOTO_B, PHOTO_A]))
+    assert db.requested_refs == [[PHOTO_A, PHOTO_B]]
+    assert "proposal_refs_edited" not in [e for e, _ in db.events]
+
+
+def test_approve_cannot_add_a_photo(db):
+    pid = _pending_with_two_photos(db)
+    with pytest.raises(ProposalBlocked) as err:
+        asyncio.run(proposals.approve_proposal(SESSION, pid, [PHOTO_A, PHOTO_C]))
+    assert err.value.reasons == ["reference_not_in_proposal"]
+    assert db.concept_calls == []
+    assert db.rows[pid]["status"] == "pending"
+
+
+def test_approve_cannot_remove_every_photo(db):
+    pid = _pending_with_two_photos(db)
+    with pytest.raises(ProposalBlocked) as err:
+        asyncio.run(proposals.approve_proposal(SESSION, pid, []))
+    assert err.value.reasons == ["no_references"]
+    assert db.concept_calls == []
+
+
+def test_photo_list_is_ignored_after_generation(db):
+    pid = _pending_with_two_photos(db)
+    first = asyncio.run(proposals.approve_proposal(SESSION, pid, [PHOTO_A, PHOTO_B]))
+    again = asyncio.run(proposals.approve_proposal(SESSION, pid, [PHOTO_B]))
+    assert first.concept_id == again.concept_id
+    assert db.requested_refs[0] == db.requested_refs[1] == [PHOTO_A, PHOTO_B]
+
+
+def test_approve_route_passes_the_photo_list_through(live_routes, monkeypatch):
+    seen = {}
+
+    async def capture(_sid, _pid, reference_ids=None):
+        seen["refs"] = reference_ids
+        return Concept(
+            concept_id=uuid4(), display_url="http://x/c.png", vision=GOOD_VISION, reference_ids=[PHOTO_A]
+        )
+
+    monkeypatch.setattr("app.main.approve_proposal", capture)
+    assert http.post(_approve_url(uuid4()), json={"reference_ids": [str(PHOTO_A)]}).status_code == 200
+    assert seen["refs"] == [PHOTO_A]
+    assert http.post(_approve_url(uuid4())).status_code == 200
+    assert seen["refs"] is None
+
+
+# --- prompt wording ---------------------------------------------------------------------
+
+
+def test_prompt_limits_what_the_agent_may_record_and_how_it_declines():
+    from app.agent.system_prompt import SYSTEM_PROMPT
+
+    assert "Never invent a palette, flowers, or" in SYSTEM_PROMPT
+    assert "names what you cannot help with" in SYSTEM_PROMPT
+    assert "never say you need their approval before you propose it" in SYSTEM_PROMPT
+    assert "Only the vision from earlier messages counts" in SYSTEM_PROMPT
