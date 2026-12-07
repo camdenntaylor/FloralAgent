@@ -21,6 +21,7 @@ from app.models import Intake, Message
 from app.openai_client import get_openai, openai_enabled
 from app.services.portfolio import matches_for_ids, palette_from_text, search_portfolio
 from app.services.proposals import ProposalBlocked, create_proposal
+from app.tracing import clip, tag_run, traceable
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 3
@@ -158,6 +159,54 @@ def _chat_models() -> list[str]:
     return models
 
 
+def _trace_llm_inputs(inputs: dict) -> dict:
+    """Keep traces small: message count and the last message, never the client object."""
+    contents = inputs.get("contents") or []
+    last = contents[-1] if contents else None
+    parts = getattr(last, "parts", None) or []
+    texts = [getattr(p, "text", "") for p in parts if getattr(p, "text", None)]
+    results = [
+        getattr(getattr(p, "function_response", None), "name", "")
+        for p in parts
+        if getattr(p, "function_response", None)
+    ]
+    return {
+        "models_tried_in_order": _chat_models(),
+        "message_count": len(contents),
+        "last_role": getattr(last, "role", None),
+        "last_text": clip(" ".join(texts)),
+        "last_tool_results": results,
+    }
+
+
+def _trace_llm_outputs(response: Any) -> dict:
+    """Reply text, requested tool calls, model, and token usage for the LangSmith llm run."""
+    candidate = response.candidates[0] if getattr(response, "candidates", None) else None
+    parts = (candidate.content.parts if candidate and candidate.content else None) or []
+    usage = getattr(response, "usage_metadata", None)
+    return {
+        "text": clip(" ".join(p.text for p in parts if getattr(p, "text", None))),
+        "tool_calls": [
+            {"name": p.function_call.name, "args": dict(p.function_call.args or {})}
+            for p in parts
+            if getattr(p, "function_call", None)
+        ],
+        "model": getattr(response, "model_version", None),
+        "usage_metadata": {
+            "input_tokens": getattr(usage, "prompt_token_count", None) or 0,
+            "output_tokens": getattr(usage, "candidates_token_count", None) or 0,
+            "total_tokens": getattr(usage, "total_token_count", None) or 0,
+        },
+    }
+
+
+@traceable(
+    run_type="llm",
+    name="gemini_chat_call",
+    metadata={"ls_provider": "google_genai"},
+    process_inputs=_trace_llm_inputs,
+    process_outputs=_trace_llm_outputs,
+)
 async def _generate_with_retries(client: Any, contents: list, config: types.GenerateContentConfig):
     last_error: Exception | None = None
     for model in _chat_models():
@@ -218,6 +267,21 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+def _trace_tool_inputs(inputs: dict) -> dict:
+    return {"tool": inputs.get("name"), "args": inputs.get("args")}
+
+
+def _trace_tool_outputs(outputs: Any) -> dict:
+    result = outputs[0] if isinstance(outputs, tuple) else outputs
+    return result if isinstance(result, dict) else {"result": result}
+
+
+@traceable(
+    run_type="tool",
+    name="agent_tool_call",
+    process_inputs=_trace_tool_inputs,
+    process_outputs=_trace_tool_outputs,
+)
 def _run_tool(
     name: str,
     args: dict[str, Any],
@@ -529,6 +593,30 @@ def client_details(intake: Intake | None) -> str:
     return "\n".join(lines)
 
 
+def _trace_turn_inputs(inputs: dict) -> dict:
+    """The client's message and counts only. Intake details (name, email) stay out of traces."""
+    return {
+        "message": clip(inputs.get("message")),
+        "history_messages": len(inputs.get("history") or []),
+        "session_id": str(inputs.get("session_id") or ""),
+    }
+
+
+def _trace_turn_outputs(turn: Any) -> dict:
+    vision = getattr(turn, "vision", None)
+    return {
+        "reply": clip(getattr(turn, "reply", "")),
+        "cited_photos": len(getattr(turn, "sources", []) or []),
+        "vision": vision.model_dump() if vision is not None else {},
+    }
+
+
+@traceable(
+    run_type="chain",
+    name="agent_turn",
+    process_inputs=_trace_turn_inputs,
+    process_outputs=_trace_turn_outputs,
+)
 async def run_turn(
     florist_id: UUID,
     history: list[Message],
@@ -537,6 +625,7 @@ async def run_turn(
     intake: Intake | None = None,
     session_id: UUID | None = None,
 ) -> GroundedTurn:
+    tag_run(session_id=session_id, provider="openai" if openai_enabled() else "gemini")
     florist = _load_florist(florist_id)
     system = (
         f"{SYSTEM_PROMPT}\n\n{client_details(intake)}\n\nFlorist: {florist.get('name') or 'Studio'}\n"

@@ -8,6 +8,7 @@ from uuid import UUID
 from app.contracts import Concept, ConceptDecision, ConceptReview, PendingMockupReview, Vision
 from app.db import CONCEPTS_BUCKET, download_bytes, get_client, rpc, signed_url
 from app.services.portfolio import matches_for_ids
+from app.tracing import clip, traceable
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -93,6 +94,25 @@ def _reviewable_concept(session_id: UUID, florist_id: UUID) -> dict:
     raise KeyError(session_id)
 
 
+def _trace_decision_inputs(inputs: dict) -> dict:
+    decision = inputs.get("decision")
+    return {
+        "session_id": str(inputs.get("session_id")),
+        "concept_id": str(inputs.get("concept_id")),
+        "decision": getattr(decision, "decision", ""),
+        "note": clip(getattr(decision, "note", "")),
+    }
+
+
+@traceable(
+    run_type="tool",
+    name="florist_review_decision",
+    process_inputs=_trace_decision_inputs,
+    process_outputs=lambda concept: {
+        "concept_id": str(getattr(concept, "concept_id", "")),
+        "status": getattr(concept, "status", ""),
+    },
+)
 def decide_review(
     session_id: UUID, florist_id: UUID, concept_id: UUID, decision: ConceptDecision,
 ) -> Concept:

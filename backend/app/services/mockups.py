@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import re
+from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
@@ -34,6 +35,7 @@ from app.services.sessions import (
     log_guardrail_event,
     seen_item_ids,
 )
+from app.tracing import traceable
 
 
 class ConceptConflictError(Exception):
@@ -178,6 +180,31 @@ def _generate_with_refs(prompt: str, images: list[tuple[bytes, str]]) -> tuple[b
     raise ConceptGenerationError(failure)
 
 
+def _trace_concept_inputs(inputs: dict) -> dict:
+    """Never put the venue photo bytes in a trace; record only that one was supplied."""
+    request = inputs.get("request")
+    return {
+        "session_id": str(inputs.get("session_id")),
+        "reference_ids": [str(x) for x in getattr(request, "reference_ids", [])],
+        "vision": request.vision.model_dump() if request is not None else {},
+        "has_venue_photo": bool(getattr(request, "venue_photo_base64", None)),
+    }
+
+
+def _trace_created_concept(concept: Any) -> dict:
+    return {
+        "concept_id": str(getattr(concept, "concept_id", "")),
+        "status": getattr(concept, "status", ""),
+        "placeholder": getattr(concept, "placeholder", False),
+    }
+
+
+@traceable(
+    run_type="tool",
+    name="image_generation_create_concept",
+    process_inputs=_trace_concept_inputs,
+    process_outputs=_trace_created_concept,
+)
 def create_concept(
     florist_id: UUID, session_id: UUID, request: ConceptRequest,
 ) -> Concept:

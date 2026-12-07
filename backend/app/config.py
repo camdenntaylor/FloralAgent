@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     public_app_url: str = "http://127.0.0.1:5173"
     florist_id: UUID = Field(default=DEMO_FLORIST_ID)
     florist_review_key: str = ""
+    # Opt-in LangSmith tracing. Off unless the flag is true AND a key is set (see app/tracing.py).
+    langsmith_tracing: bool = False
+    langsmith_api_key: str = ""
+    langsmith_project: str = "floral-agent"
     signed_url_ttl_seconds: int = 3600
 
     @model_validator(mode="after")

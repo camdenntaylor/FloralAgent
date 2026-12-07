@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from app.config import settings
@@ -26,6 +27,7 @@ from app.services.sessions import (
     proposal_from_row,
     seen_item_ids,
 )
+from app.tracing import clip, tag_run, traceable
 
 MAX_PENDING = 1
 MAX_REFERENCES = 3
@@ -102,6 +104,30 @@ def _pending_count(session_id: UUID) -> int:
     return int(result.count or 0)
 
 
+def _trace_create_inputs(inputs: dict) -> dict:
+    vision = inputs.get("vision")
+    return {
+        "session_id": str(inputs.get("session_id")),
+        "reference_ids": [str(x) for x in inputs.get("reference_ids") or []],
+        "rationale": clip(inputs.get("rationale")),
+        "vision": vision.model_dump() if vision is not None else {},
+    }
+
+
+def _trace_proposal_outputs(proposal: Any) -> dict:
+    return {
+        "proposal_id": str(getattr(proposal, "proposal_id", "")),
+        "status": getattr(proposal, "status", ""),
+        "reference_count": len(getattr(proposal, "reference_ids", []) or []),
+    }
+
+
+@traceable(
+    run_type="tool",
+    name="guardrail_create_proposal",
+    process_inputs=_trace_create_inputs,
+    process_outputs=_trace_proposal_outputs,
+)
 def create_proposal(
     session_id: UUID,
     vision: Vision,
@@ -165,6 +191,11 @@ def _set_status(proposal_id: UUID, status: str, **extra: object) -> None:
     ).execute()
 
 
+@traceable(
+    run_type="tool",
+    name="human_approval_reject_proposal",
+    process_outputs=_trace_proposal_outputs,
+)
 def reject_proposal(session_id: UUID, proposal_id: UUID) -> ConceptProposal:
     row = _load_row(session_id, proposal_id)
     if row["status"] == "rejected":
@@ -196,6 +227,28 @@ def _chosen_references(
     return [ref for ref in proposed if ref in set(picked)]
 
 
+def _trace_approve_inputs(inputs: dict) -> dict:
+    return {
+        "session_id": str(inputs.get("session_id")),
+        "proposal_id": str(inputs.get("proposal_id")),
+        "client_kept_photos": [str(x) for x in inputs.get("reference_ids") or []],
+    }
+
+
+def _trace_concept_outputs(concept: Any) -> dict:
+    return {
+        "concept_id": str(getattr(concept, "concept_id", "")),
+        "status": getattr(concept, "status", ""),
+        "placeholder": getattr(concept, "placeholder", False),
+    }
+
+
+@traceable(
+    run_type="tool",
+    name="human_approval_approve_proposal",
+    process_inputs=_trace_approve_inputs,
+    process_outputs=_trace_concept_outputs,
+)
 async def approve_proposal(
     session_id: UUID, proposal_id: UUID, reference_ids: list[UUID] | None = None
 ) -> Concept:
@@ -204,6 +257,7 @@ async def approve_proposal(
     `reference_ids` may only narrow a pending proposal's photos; it is ignored afterwards so a
     retry or double click cannot change what was already approved.
     """
+    tag_run(session_id=session_id)
     row = _load_row(session_id, proposal_id)
     status = row["status"]
     if status in ("rejected", "failed"):
